@@ -1,4 +1,5 @@
 # Data directories.
+/artifacts/
 assets/
 # Nothing under metadata/ is committed any more. The task->episode / episode->indexes
 # lookup tables are derived at runtime (src/openpi/training/lookup_tables.py), and the

@@ -205,6 +205,16 @@ def build(api) -> list[api.TrainConfig]:
                 num_sample_actions=self.sample_actions,
                 random_select=self.random_select,
             )
+            # 固定推理使用的 demonstration；每个任务只保留一个候选。
+            forced_demos = {
+                36: 1285,  # 下几轮改成 1293，1307
+            }
+            for task_idx, episode_idx in forced_demos.items():
+                if episode_idx not in custom_dataset.task_to_episode.get(task_idx, ()):
+                    raise ValueError(
+                        f"Episode {episode_idx} does not belong to task {task_idx}"
+                    )
+                custom_dataset.task_to_episode[task_idx] = (episode_idx,)
 
             # Eval-only repack: lists only keys that the WebSocket client sends
             # (examples/libero/main_incontext.py). Listing keys absent from the live env
