@@ -90,6 +90,7 @@ def build(api) -> list[api.TrainConfig]:
         sample_frames: int = 2  # Number of frames for in-context demonstration
         sample_actions: int = 32  # Number of actions for in-context demonstration
         policy_local_files_only: bool = False
+        policy_demo_specs: dict[int, dict] | None = None
         random_select: bool = True  # If True, randomly select demo episodes; if False, use deterministic selection
         norm_stats_aliases: dict[str, str] | None = dataclasses.field(
             default_factory=lambda: {
@@ -205,16 +206,19 @@ def build(api) -> list[api.TrainConfig]:
                 num_sample_actions=self.sample_actions,
                 random_select=self.random_select,
             )
-            # 固定推理使用的 demonstration；每个任务只保留一个候选。
-            forced_demos = {
-                36: 1285,  # 下几轮改成 1293，1307
-            }
-            for task_idx, episode_idx in forced_demos.items():
-                if episode_idx not in custom_dataset.task_to_episode.get(task_idx, ()):
-                    raise ValueError(
-                        f"Episode {episode_idx} does not belong to task {task_idx}"
-                    )
-                custom_dataset.task_to_episode[task_idx] = (episode_idx,)
+            if self.policy_demo_specs is not None:
+                custom_dataset.lock_policy_demonstrations(self.policy_demo_specs)
+            else:
+                # 固定推理使用的 demonstration；每个任务只保留一个候选。
+                forced_demos = {
+                    36: 1280,  # 下几轮改成1285， 1293，1307
+                }
+                for task_idx, episode_idx in forced_demos.items():
+                    if episode_idx not in custom_dataset.task_to_episode.get(task_idx, ()):
+                        raise ValueError(
+                            f"Episode {episode_idx} does not belong to task {task_idx}"
+                        )
+                    custom_dataset.task_to_episode[task_idx] = (episode_idx,)
 
             # Eval-only repack: lists only keys that the WebSocket client sends
             # (examples/libero/main_incontext.py). Listing keys absent from the live env

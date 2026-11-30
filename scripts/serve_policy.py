@@ -1,7 +1,9 @@
 import dataclasses
 import enum
+import json
 import logging
 import os
+import pathlib
 import socket
 
 # Allocate GPU memory on demand instead of JAX's default 75% (or the 90% the eval scripts
@@ -43,6 +45,8 @@ class Checkpoint:
     inference_dtype: str | None = None
     # Read the prepared dataset without synchronizing it from the Hugging Face Hub.
     local_files_only: bool = False
+    # Optional evaluation protocol containing locked demonstration episodes and image frames.
+    demo_protocol: pathlib.Path | None = None
 
 
 @dataclasses.dataclass
@@ -66,6 +70,8 @@ class Args:
 
     # Port to serve the policy on.
     port: int = 8000
+    # Server bind address.
+    host: str = "0.0.0.0"
     # Record the policy's behavior for debugging.
     record: bool = False
 
@@ -114,6 +120,16 @@ def create_policy_from_checkpoint(
         )
         train_config = dataclasses.replace(train_config, data=data_config)
     use_incontext = loader == LoaderMode.INCONTEXT or (loader == LoaderMode.AUTO and _is_incontext_config(train_config))
+
+    if checkpoint.demo_protocol is not None:
+        if not use_incontext or not hasattr(train_config.data, "policy_demo_specs"):
+            raise ValueError("Locked demonstrations require the ContextFlow in-context loader")
+        protocol = json.loads(checkpoint.demo_protocol.read_text())
+        specs = {int(task_id): demo for task_id, demo in protocol["demonstrations"].items()}
+        train_config = dataclasses.replace(
+            train_config, data=dataclasses.replace(train_config.data, policy_demo_specs=specs)
+        )
+        logging.info("Locked demonstration protocol: %s", checkpoint.demo_protocol.resolve())
 
     if use_incontext:
         return _policy_config.create_trained_policy_incontext(
@@ -169,7 +185,7 @@ def main(args: Args) -> None:
 
     server = websocket_policy_server.WebsocketPolicyServer(
         policy=policy,
-        host="0.0.0.0",
+        host=args.host,
         port=args.port,
         metadata=policy_metadata,
     )

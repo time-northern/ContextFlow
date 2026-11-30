@@ -1,5 +1,6 @@
 import collections
 import dataclasses
+import hashlib
 import logging
 import math
 import os
@@ -68,6 +69,10 @@ class Args:
 
     seed: int = 7  # Random Seed (for reproducibility)
 
+    # Optional paired evaluation. Both paths must be provided together.
+    rollout_protocol: str = ""
+    rollout_results_path: str = ""
+
 
 def eval_libero(args: Args) -> None:
     # Set random seed
@@ -110,6 +115,36 @@ def eval_libero(args: Args) -> None:
     else:
         raise ValueError(f"Unknown task suite: {args.task_suite_name}")
 
+    protocol = None
+    if bool(args.rollout_protocol) != bool(args.rollout_results_path):
+        raise ValueError("Paired evaluation requires both a protocol and a rollout results path")
+    if args.rollout_protocol:
+        protocol = json.loads(pathlib.Path(args.rollout_protocol).read_text())
+        current = {
+            "seed": args.seed,
+            "replan_steps": args.replan_steps,
+            "num_steps_wait": args.num_steps_wait,
+            "resize_size": args.resize_size,
+            "initial_state_indices": list(range(args.num_trials_per_task)),
+        }
+        if any(protocol[key] != value for key, value in current.items()):
+            raise ValueError("LIBERO configuration differs from the locked rollout protocol")
+        actual_order = [
+            task_description2index[task_suite.get_task(task_id).language] for task_id in task_ids
+        ]
+        expected_order = [
+            task_id for task_id in protocol["task_evaluation_order"]
+            if any(
+                task["task_index"] == task_id and task["suite"] == args.task_suite_name
+                for task in protocol["tasks"]
+            )
+        ]
+        if actual_order != expected_order or max_steps != protocol["max_steps"][args.task_suite_name]:
+            raise ValueError("LIBERO task order or step limit differs from the locked protocol")
+        # Each client attempt gets its own journal.
+        with pathlib.Path(args.rollout_results_path).open("x"):
+            pass
+
     client = _websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
 
     # Start evaluation
@@ -128,6 +163,7 @@ def eval_libero(args: Args) -> None:
 
         # Initialize LIBERO environment and task description
         env, task_description = _get_libero_env(task, LIBERO_ENV_RESOLUTION, args.seed)
+        global_task_id = task_description2index[task_description]
 
         # Start episodes
         task_episodes, task_successes = 0, 0
@@ -139,11 +175,15 @@ def eval_libero(args: Args) -> None:
             action_plan = collections.deque()
 
             # Set initial states
-            obs = env.set_init_state(initial_states[episode_idx])
+            initial_state = initial_states[episode_idx]
+            obs = env.set_init_state(initial_state)
 
             # Setup
             t = 0
+            done = False
             replay_images = []
+            rollout_key = None
+            sample_keys = []
 
             logging.info(f"Starting episode {task_episodes+1}...")
             while t < max_steps + args.num_steps_wait:
@@ -183,11 +223,27 @@ def eval_libero(args: Args) -> None:
                                 )
                             ),
                             "prompt": str(task_description),
-                            "task_index": task_description2index[task_description],
+                            "task_index": global_task_id,
                             "split": "test",
                         }
                         # Query model to get action
-                        action_chunk = client.infer(element)["actions"]
+                        if protocol is not None:
+                            element["rollout_rng"] = {
+                                "base_seed": protocol["model_rng_seed"],
+                                "initial_state_index": episode_idx,
+                                "replan_index": len(sample_keys),
+                            }
+                        response = client.infer(element)
+                        action_chunk = response["actions"]
+                        if protocol is not None:
+                            keys = response["rollout_rng"]
+                            response_rollout_key = keys["rollout_key"].tolist()
+                            if rollout_key is not None and response_rollout_key != rollout_key:
+                                raise ValueError("Server changed the model key within a rollout")
+                            rollout_key = response_rollout_key
+                            sample_keys.append(keys["sample_key"].tolist())
+                            if action_chunk.shape != (50, 7) or not np.isfinite(action_chunk).all():
+                                raise ValueError("Server returned invalid action data")
                         assert (
                             len(action_chunk) >= args.replan_steps
                         ), f"We want to replan every {args.replan_steps} steps, but policy only predicts {len(action_chunk)} steps."
@@ -204,6 +260,10 @@ def eval_libero(args: Args) -> None:
                     t += 1
 
                 except Exception as e:
+                    if protocol is not None:
+                        raise RuntimeError(
+                            f"Infrastructure error during task {global_task_id}, initial state {episode_idx}"
+                        ) from e
                     logging.error(f"Caught exception: {e}")
                     break
 
@@ -218,6 +278,22 @@ def eval_libero(args: Args) -> None:
                 [np.asarray(x) for x in replay_images],
                 fps=10,
             )
+
+            if protocol is not None:
+                record = {
+                    "demonstration_group": protocol["demonstration_group"],
+                    "sampling_mode": protocol["frame_sampling_mode"],
+                    "task_id": global_task_id,
+                    "demo_episode_id": protocol["demonstrations"][str(global_task_id)]["episode_id"],
+                    "initial_state_index": episode_idx,
+                    "initial_state_sha256": hashlib.sha256(np.asarray(initial_state).tobytes()).hexdigest(),
+                    "success": bool(done),
+                    "replans": len(sample_keys),
+                    "rollout_model_key": rollout_key,
+                    "replan_model_keys": sample_keys,
+                }
+                with pathlib.Path(args.rollout_results_path).open("a") as journal:
+                    journal.write(json.dumps(record) + "\n")
 
             # Log current results
             logging.info(f"Success: {done}")

@@ -2,14 +2,15 @@
 # Environment settings for this cloud host; does not modify Conda base.
 export CONTEXTFLOW_ROOT="/root/ContextFlow"
 export CONTEXTFLOW_STORAGE_ROOT="/context-flow-storage/contextflow"
-if ! mountpoint -q "$CONTEXTFLOW_STORAGE_ROOT"; then
+if ! mountpoint -q "$(dirname "$CONTEXTFLOW_STORAGE_ROOT")" || [[ ! -d "$CONTEXTFLOW_STORAGE_ROOT" ]]; then
     echo "ContextFlow 文件存储未挂载：$CONTEXTFLOW_STORAGE_ROOT" >&2
     return 1 2>/dev/null || exit 1
 fi
 export UV_CACHE_DIR="/app/contextflow/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$CONTEXTFLOW_STORAGE_ROOT/runtimes/python"
 export UV_LINK_MODE="copy"
-export HF_HOME="/app/contextflow/huggingface"
+export HF_HOME="$CONTEXTFLOW_STORAGE_ROOT/cache/huggingface"
+export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export LEROBOT_HOME="$CONTEXTFLOW_STORAGE_ROOT/datasets"
 export OPENPI_DATA_HOME="$CONTEXTFLOW_STORAGE_ROOT/assets/openpi"
 export LIBERO_CONFIG_PATH="$CONTEXTFLOW_STORAGE_ROOT/configs/libero"

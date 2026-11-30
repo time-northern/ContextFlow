@@ -5,6 +5,9 @@ lerobot.common.datasets.lerobot_dataset.LeRobotDataset and add or modify
 functionality for specific use cases.
 """
 
+import hashlib
+import json
+import logging
 import random
 from typing import Any, Callable, Dict, SupportsIndex
 
@@ -167,6 +170,26 @@ class CustomLeRobotDataset(LeRobotDataset):
         # Episode bounds as plain numpy ints for cheap arithmetic.
         self._ep_starts_np = _index_tensor_to_numpy(self.episode_data_index["from"])
         self._ep_ends_np = _index_tensor_to_numpy(self.episode_data_index["to"])
+        self._locked_policy_demos: dict[int, dict] = {}
+
+    def lock_policy_demonstrations(self, specs: dict[int, dict]) -> None:
+        for task_id, spec in specs.items():
+            episode_id = spec["episode_id"]
+            if episode_id not in self.task_to_episode.get(task_id, ()):
+                raise ValueError(f"Episode {episode_id} does not belong to task {task_id}")
+            indices = spec["frame_indices"]
+            if (
+                len(indices) != self.num_sample_frames
+                or indices != sorted(set(indices))
+                or indices[0] < 0
+                or indices[-1] >= spec["total_frames"]
+                or set(spec["views"]) != set(self.demo_image_keys)
+                or any(view["frame_indices"] != indices for view in spec["views"].values())
+            ):
+                raise ValueError(f"Invalid locked image indices or views for task {task_id}")
+        for task_id, spec in specs.items():
+            self.task_to_episode[task_id] = (spec["episode_id"],)
+        self._locked_policy_demos = specs
 
     def _query_hf_dataset(self, query_indices: dict[str, list[int]]) -> dict:
         """Fast path for action/state chunk reads.
@@ -312,7 +335,13 @@ class CustomLeRobotDataset(LeRobotDataset):
             f"num_sample_frames ({self.num_sample_frames}) must be less than or equal to num_frames ({num_frames})"
         )
         # Frame positions for images. Pay PIL decode only on the kept frames.
-        frame_positions = np.linspace(0, num_frames - 1, num=self.num_sample_frames, dtype=int)
+        locked = self._locked_policy_demos.get(task_index)
+        if locked is None:
+            frame_positions = np.linspace(0, num_frames - 1, num=self.num_sample_frames, dtype=int)
+        else:
+            if locked["episode_id"] != selected_ep_idx or locked["total_frames"] != num_frames:
+                raise ValueError(f"Loaded episode or frame count differs from the lock for task {task_index}")
+            frame_positions = np.asarray(locked["frame_indices"], dtype=int)
         sampled_indices = (ep_start + frame_positions).tolist()
         # Direct indexing is cheaper than .select() and the raw view avoids
         # PIL -> float tensor -> uint8 conversion churn for demo images.
@@ -344,6 +373,37 @@ class CustomLeRobotDataset(LeRobotDataset):
             dem_prompt_actions = torch.cat([dem_prompt_actions, actions_pad], dim=0)
         data["dem_prompt_states"] = dem_prompt_states
         data["dem_prompt_actions"] = dem_prompt_actions
+
+        if locked is not None:
+            actual_frames = [int(frame) for frame in sampled_frames["frame_index"]]
+            if (
+                actual_frames != frame_positions.tolist()
+                or {int(ep) for ep in sampled_frames["episode_index"]} != {selected_ep_idx}
+                or {int(task) for task in sampled_frames["task_index"]} != {task_index}
+            ):
+                raise ValueError(f"Loaded rows differ from the lock for task {task_index}")
+            views = {
+                name: {
+                    "frame_indices": actual_frames,
+                    "shape": list(pixels.shape),
+                    "sha256_rgb_uint8": hashlib.sha256(pixels.tobytes()).hexdigest(),
+                }
+                for name, pixels in data["dem_prompt_images"].items()
+            }
+            if views != locked["views"]:
+                raise ValueError(f"Loaded image bytes differ from the lock for task {task_index}")
+            audit = {
+                "task_id": task_index,
+                "episode_id": selected_ep_idx,
+                "total_frames": num_frames,
+                "frame_indices": actual_frames,
+                "views": views,
+                "states_shape": list(dem_prompt_states.shape),
+                "actions_shape": list(dem_prompt_actions.shape),
+                "states_sha256": hashlib.sha256(dem_prompt_states.numpy().tobytes()).hexdigest(),
+                "actions_sha256": hashlib.sha256(dem_prompt_actions.numpy().tobytes()).hexdigest(),
+            }
+            logging.info("LOCKED_DEMO %s", json.dumps(audit, sort_keys=True))
 
         # Add selected_episode for compatibility with ObservationIncontext
         data["selected_episode"] = np.array([selected_ep_idx], dtype=np.int32)
