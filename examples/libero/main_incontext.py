@@ -139,6 +139,12 @@ def eval_libero(args: Args) -> None:
                 for task in protocol["tasks"]
             )
         ]
+        if protocol.get("select_protocol_tasks"):
+            suite_task_ids = dict(zip(actual_order, task_ids))
+            if not expected_order or any(task_id not in suite_task_ids for task_id in expected_order):
+                raise ValueError("Locked protocol tasks are unavailable in the selected LIBERO suite or split")
+            task_ids = [suite_task_ids[task_id] for task_id in expected_order]
+            actual_order = [task_description2index[task_suite.get_task(task_id).language] for task_id in task_ids]
         if actual_order != expected_order or max_steps != protocol["max_steps"][args.task_suite_name]:
             raise ValueError("LIBERO task order or step limit differs from the locked protocol")
         # Each client attempt gets its own journal.

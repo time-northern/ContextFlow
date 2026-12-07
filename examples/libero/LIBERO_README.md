@@ -41,6 +41,36 @@ Follow the [checkpoint download instructions](../../README.md#in-context-model-c
 
 Before starting the evaluation client, ensure the dataset is available under `$LEROBOT_HOME/physical-intelligence/libero` (`LEROBOT_HOME` defaults to `~/.cache/huggingface/lerobot`). If the simulator runs on a separate machine, place the dataset's `meta/` directory at that location on the client machine.
 
+### Paired demonstration frame ablation
+
+Copy [the example configuration](../../scripts/reproduction/ktv_demo_ablation.example.json) and fill in `checkpoint` (the checkpoint step directory), `lerobot_home` (the parent of `physical-intelligence/libero`), and each task's `A` and `B` (distinct `episode_index` values for that task). `task_index` is the global ID in `meta/tasks.jsonl`. The example uses `libero_spatial` task 36. Add task entries to evaluate more tasks. Paths are relative to the repository root or absolute. For seen tasks, set `unseen_only` to `false`.
+
+Use the two environments above and install the additional selector dependency in the repo environment. The repo environment already provides PyTorch, TorchVision, Transformers and PyArrow. `prepare` downloads the pinned `facebook/dinov2-large` weights on first use. Set `ktv.dinov2_model` to a local snapshot directory with `config.json` and safetensors weights for offline use. The selector uses frozen weights and needs no training.
+
+```bash
+uv pip install --python .venv/bin/python 'scikit-learn==1.6.1'
+mkdir -p logs/reproduction
+cp scripts/reproduction/ktv_demo_ablation.example.json logs/reproduction/ktv-config.json
+# Fill in the paths and A/B episode IDs in logs/reproduction/ktv-config.json before launching.
+tmux new-session -d -s contextflow-ktv '
+  set -o pipefail
+  export PYTHONPATH="$PWD/src:$PWD/third_party/libero:$PWD/packages/openpi-client/src${PYTHONPATH:+:$PYTHONPATH}"
+  export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
+  {
+    .venv/bin/python -u scripts/reproduction/ktv_demo_ablation.py prepare logs/reproduction/ktv-config.json logs/reproduction/ktv-01 &&
+    .venv/bin/python -u scripts/reproduction/ktv_demo_ablation.py run logs/reproduction/ktv-01
+  } 2>&1 | tee logs/reproduction/ktv-01.log
+'
+```
+
+`prepare` writes six `protocol.json` files under `ktv-01/{A,B}/{full_uniform,half_uniform,ktv_dino_kmeans}`. `run` uses a fresh policy server for each condition and evaluates the same initial-state indices, environment seed, and per-rollout model seed. `run <run_dir> --dry-run` prints all six server/client command sets after preparation. To resume an already prepared run, use `run <run_dir>` with the same environment. The driver retains accepted suites and their logs. Select a new run directory and tmux session for a new experiment. Use `--port` to choose another port when needed.
+
+- `full_uniform` uses ContextFlow's original integer `linspace` over the full episode. It remains the default for ordinary evaluation.
+- `half_uniform` takes eight samples from `[0, length // 2)`. For odd lengths the first half rounds down. Preparation fails with group, task, episode and available frame count if that half has fewer than eight frames.
+- `ktv_dino_kmeans` uses the fixed external `image` camera and the DINOv2 global feature for every candidate. K-means uses seed 0, k-means++ and 10 initializations. Each occupied cluster contributes the member nearest its centroid, with the earlier candidate winning a tie. If there are fewer than eight representatives, each additional frame maximizes its minimum temporal distance to the selected frames, with the earlier candidate winning a tie. The resulting eight original indices are sorted and shared by both cameras. The manifests and policy logs record any added indices, candidate count, camera, and elapsed preprocessing time. The first feature-extraction time includes model loading. Setting `ktv.max_candidates` optionally enables a uniform candidate cap, logged as `uniform_capped` when it takes effect. [KTV feature extraction](https://github.com/hktk07/KTV/blob/main/keyframe_select_new.py), [KTV clustering](https://github.com/hktk07/KTV/blob/main/cluster_keyframe_and_order.py)
+
+Monitor `tail -f logs/reproduction/ktv-01.log`. Each condition saves its protocol, commands, attempt logs, loaded frame audit, and `rollouts.jsonl`. `comparison.json` contains success rates by sampling strategy and demonstration group and is written after all six conditions pass validation, including a cross-condition check of initial-state hashes and rollout RNG keys.
+
 ## 3. Training
 
 Train with the config name and an experiment name (checkpoints go to `./checkpoints/<config>/<exp-name>/<step>/`):

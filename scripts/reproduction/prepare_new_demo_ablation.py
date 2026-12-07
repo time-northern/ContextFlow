@@ -45,10 +45,12 @@ def rng(*components):
 
 
 def frame_indices(task_id, episode, length):
+    from openpi.training.demo_frame_sampling import uniform_frame_indices
+
     middle = length // 2
     return {
-        "full_uniform": np.linspace(0, length - 1, FRAME_COUNT, dtype=int).tolist(),
-        "half_uniform": np.linspace(0, middle - 1, FRAME_COUNT, dtype=int).tolist(),
+        "full_uniform": uniform_frame_indices(length, FRAME_COUNT).tolist(),
+        "half_uniform": uniform_frame_indices(length, FRAME_COUNT, first_half=True).tolist(),
         "full_random": np.sort(
             rng(IMAGE_SAMPLING_SEED, task_id, episode).choice(length, FRAME_COUNT, replace=False)
         ).tolist(),
@@ -80,6 +82,21 @@ def verify_candidate(source, revision, recorded, episode, task_id, length):
         raise ValueError(f"Invalid task, episode, or frame indices in {source}")
 
 
+def describe_sampled_views(table, indices, episode):
+    selected = table.take(indices)
+    views = {}
+    for view in ("image", "wrist_image"):
+        pixels = np.stack([np.asarray(decode(value), dtype=np.uint8) for value in selected[view].to_pylist()])
+        if pixels.shape != (FRAME_COUNT, 256, 256, 3):
+            raise ValueError(f"Unexpected {view} shape in episode {episode}: {pixels.shape}")
+        views[view] = {
+            "frame_indices": indices,
+            "shape": list(pixels.shape),
+            "sha256_rgb_uint8": hashlib.sha256(pixels.tobytes()).hexdigest(),
+        }
+    return views
+
+
 def describe_demo(task_id, episode, length, source, expected_sha256):
     digest = hashlib.file_digest(source.open("rb"), "sha256").hexdigest()
     if digest != expected_sha256:
@@ -87,18 +104,7 @@ def describe_demo(task_id, episode, length, source, expected_sha256):
     table = pq.read_table(source, columns=["image", "wrist_image"])
     frames = {}
     for mode, indices in frame_indices(task_id, episode, length).items():
-        selected = table.take(indices)
-        views = {}
-        for view in ("image", "wrist_image"):
-            pixels = np.stack([np.asarray(decode(value), dtype=np.uint8) for value in selected[view].to_pylist()])
-            if pixels.shape != (FRAME_COUNT, 256, 256, 3):
-                raise ValueError(f"Unexpected {view} shape in episode {episode}: {pixels.shape}")
-            views[view] = {
-                "frame_indices": indices,
-                "shape": list(pixels.shape),
-                "sha256_rgb_uint8": hashlib.sha256(pixels.tobytes()).hexdigest(),
-            }
-        frames[mode] = {"frame_indices": indices, "views": views}
+        frames[mode] = {"frame_indices": indices, "views": describe_sampled_views(table, indices, episode)}
     return {
         "task_id": task_id,
         "episode_id": episode,

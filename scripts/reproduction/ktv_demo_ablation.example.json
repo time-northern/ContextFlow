@@ -1,0 +1,16 @@
+{
+  "checkpoint": "checkpoints/ContextFlow/ContextFlow_run1/19999",
+  "lerobot_home": "datasets",
+  "tasks": [
+    {"suite": "libero_spatial", "task_index": 36, "A": null, "B": null}
+  ],
+  "unseen_only": true,
+  "trials_per_task": 50,
+  "seed": 7,
+  "model_rng_seed": 0,
+  "ktv": {
+    "dinov2_model": "facebook/dinov2-large",
+    "batch_size": 32,
+    "max_candidates": null
+  }
+}

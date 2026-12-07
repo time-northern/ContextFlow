@@ -16,7 +16,7 @@ def digest(array):
     return hashlib.sha256(array.numpy().tobytes()).hexdigest()
 
 
-def main(run_dir):
+def check_demonstrations(run_dir, modes=MODES, task_order=TASK_ORDER):
     manifest = read_json(run_dir / "demonstrations.json")
     episodes = sorted(demo["episode_id"] for group in manifest["groups"].values() for demo in group.values())
     dataset = CustomLeRobotDataset(
@@ -32,14 +32,14 @@ def main(run_dir):
     checks = {}
     for group in GROUPS:
         reference_numeric_digests = {}
-        for mode in MODES:
+        for mode in modes:
             key = f"{group}/{mode}"
             dataset.task_to_episode = available.copy()
             protocol = read_json(run_dir / key / "protocol.json")
             specs = {int(task): demo for task, demo in protocol["demonstrations"].items()}
             dataset.lock_policy_demonstrations(specs)
             checks[key] = {}
-            for task in TASK_ORDER:
+            for task in task_order:
                 actual = dataset.load_incontext_demonstration(-1, task)
                 states, actions = actual["dem_prompt_states"], actual["dem_prompt_actions"]
                 if tuple(states.shape) != (128, 8) or tuple(actions.shape) != (128, 7):
@@ -55,7 +55,11 @@ def main(run_dir):
                     "states_sha256": numeric_digests[0],
                     "actions_sha256": numeric_digests[1],
                 }
-    write_json(run_dir / "smoke" / "all-demo-loads.json", checks)
+    return checks
+
+
+def main(run_dir):
+    write_json(run_dir / "smoke" / "all-demo-loads.json", check_demonstrations(run_dir))
 
 
 if __name__ == "__main__":

@@ -9,11 +9,11 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import time
 
 from prepare_new_demo_ablation import GROUPS, MODES, TASK_ORDER, jsonl, read_json, write_json
-from smoke_new_demo_ablation import wait_for_server
 
 
 def now():
@@ -58,6 +58,7 @@ def validate_demos(server_log, protocol, preflight, task_ids):
         actual = loaded[task_id]
         if (
             any(actual[key] != expected[key] for key in ("episode_id", "total_frames", "frame_indices", "views"))
+            or actual.get("sampling") != expected.get("sampling")
             or any(actual[key] != preflight[str(task_id)][key] for key in ("states_sha256", "actions_sha256"))
             or actual["states_shape"] != [128, 8]
             or actual["actions_shape"] != [128, 7]
@@ -76,17 +77,35 @@ def stop(process):
         process.wait()
 
 
-def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, preflight):
-    journal = attempt / f"{suite}-rollouts.jsonl"
-    aggregate = attempt / f"{suite}.json"
+def client_command(folder, attempt, protocol, suite, port, videos):
     command = [
         "examples/libero/.venv/bin/python", "-u", "examples/libero/main_incontext.py",
         "--host", "127.0.0.1", "--port", str(port), "--task-suite-name", suite,
         "--num-trials-per-task", str(protocol["trials_per_task"]), "--seed", str(protocol["seed"]),
-        "--rollout-protocol", str(folder / "protocol.json"), "--rollout-results-path", str(journal),
-        "--results-out-path", str(aggregate),
+        "--rollout-protocol", str(folder / "protocol.json"),
+        "--rollout-results-path", str(attempt / f"{suite}-rollouts.jsonl"),
+        "--results-out-path", str(attempt / f"{suite}.json"),
         "--video-out-path", str(videos / folder.parent.name / folder.name / attempt.name / suite),
     ]
+    if protocol.get("select_protocol_tasks"):
+        command.append("--unseen-only" if protocol["unseen_only"] else "--no-unseen-only")
+    return command
+
+
+def server_command(folder, protocol, port):
+    return [
+        ".venv/bin/python", "-u", "scripts/serve_policy.py", "--host", "127.0.0.1", "--port", str(port),
+        "policy:checkpoint", "--policy.inference-dtype", protocol["checkpoint_load_dtype"],
+        "--policy.local-files-only", "--policy.config", "ContextFlow",
+        "--policy.dir", str(Path("checkpoints") / protocol["checkpoint"]),
+        "--policy.demo-protocol", str(folder / "protocol.json"),
+    ]
+
+
+def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, preflight):
+    journal = attempt / f"{suite}-rollouts.jsonl"
+    aggregate = attempt / f"{suite}.json"
+    command = client_command(folder, attempt, protocol, suite, port, videos)
     print(f"{now()} {folder.parent.name}/{folder.name} {suite} {attempt.name}: started", flush=True)
     write_json(attempt / f"{suite}-command.json", command)
     with (attempt / f"{suite}.log").open("x") as log:
@@ -121,13 +140,15 @@ def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, prefl
     print(f"{now()} {folder.parent.name}/{folder.name} {suite}: accepted {len(records)} rollouts", flush=True)
 
 
-def run_condition(folder, port, videos, preflight, manifest_hash):
+def run_condition(folder, port, videos, preflight, manifest_hash, task_order=TASK_ORDER):
+    from smoke_new_demo_ablation import wait_for_server
+
     protocol = read_json(folder / "protocol.json")
     if (
         protocol["demonstration_group"] != folder.parent.name
         or protocol["frame_sampling_mode"] != folder.name
         or protocol["demonstration_manifest_sha256"] != manifest_hash
-        or protocol["task_evaluation_order"] != list(TASK_ORDER)
+        or protocol["task_evaluation_order"] != list(task_order)
         or protocol["JAX_DEFAULT_MATMUL_PRECISION"] != os.environ.get("JAX_DEFAULT_MATMUL_PRECISION")
     ):
         raise ValueError(f"Condition protocol/settings mismatch: {folder}")
@@ -139,16 +160,13 @@ def run_condition(folder, port, videos, preflight, manifest_hash):
         pending = pending_suites()
         if not pending:
             break
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                raise RuntimeError(f"Port {port} is already in use by a policy server or another process")
         attempt = folder / f"attempt-{len(list(folder.glob('attempt-*'))) + 1:02d}"
         attempt.mkdir()
         server = None
-        command = [
-            ".venv/bin/python", "-u", "scripts/serve_policy.py", "--host", "127.0.0.1", "--port", str(port),
-            "policy:checkpoint", "--policy.inference-dtype", protocol["checkpoint_load_dtype"],
-            "--policy.local-files-only", "--policy.config", "ContextFlow",
-            "--policy.dir", str(Path("checkpoints") / protocol["checkpoint"]),
-            "--policy.demo-protocol", str(folder / "protocol.json"),
-        ]
+        command = server_command(folder, protocol, port)
         write_json(attempt / "server-command.json", command)
         began = now()
         try:
@@ -177,7 +195,7 @@ def run_condition(folder, port, videos, preflight, manifest_hash):
     for suite in protocol["suite_order"]:
         accepted = read_json(folder / f"{suite}-accepted.json")
         records.extend(jsonl(folder / accepted["attempt"] / accepted["journal"]))
-    validate_records(records, protocol, list(TASK_ORDER))
+    validate_records(records, protocol, list(task_order))
     temp = folder / "rollouts.tmp"
     with temp.open("w") as stream:
         for row in records:

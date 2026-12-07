@@ -17,6 +17,7 @@ from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
 
 import openpi.transforms as _transforms
 from openpi.training import lookup_tables
+from openpi.training.demo_frame_sampling import uniform_frame_indices
 
 
 def _identity_hf_transform(items_dict):
@@ -337,7 +338,7 @@ class CustomLeRobotDataset(LeRobotDataset):
         # Frame positions for images. Pay PIL decode only on the kept frames.
         locked = self._locked_policy_demos.get(task_index)
         if locked is None:
-            frame_positions = np.linspace(0, num_frames - 1, num=self.num_sample_frames, dtype=int)
+            frame_positions = uniform_frame_indices(num_frames, self.num_sample_frames)
         else:
             if locked["episode_id"] != selected_ep_idx or locked["total_frames"] != num_frames:
                 raise ValueError(f"Loaded episode or frame count differs from the lock for task {task_index}")
@@ -403,7 +404,14 @@ class CustomLeRobotDataset(LeRobotDataset):
                 "states_sha256": hashlib.sha256(dem_prompt_states.numpy().tobytes()).hexdigest(),
                 "actions_sha256": hashlib.sha256(dem_prompt_actions.numpy().tobytes()).hexdigest(),
             }
+            if "sampling" in locked:
+                audit["sampling"] = locked["sampling"]
             logging.info("LOCKED_DEMO %s", json.dumps(audit, sort_keys=True))
+        elif current_ep_idx == -1:
+            logging.info(
+                "DEMO_SAMPLING full_uniform task=%d episode=%d frames=%s",
+                task_index, selected_ep_idx, frame_positions.tolist(),
+            )
 
         # Add selected_episode for compatibility with ObservationIncontext
         data["selected_episode"] = np.array([selected_ep_idx], dtype=np.int32)
