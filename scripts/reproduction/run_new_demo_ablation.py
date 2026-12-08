@@ -27,7 +27,7 @@ def tasks_in_suite(protocol, suite):
     ]
 
 
-def validate_records(records, protocol, task_ids):
+def validate_records(records, protocol, task_ids, historical=False):
     expected = [(task, index) for task in task_ids for index in protocol["initial_state_indices"]]
     actual = [(row["task_id"], row["initial_state_index"]) for row in records]
     if actual != expected:
@@ -39,12 +39,16 @@ def validate_records(records, protocol, task_ids):
             or row["sampling_mode"] != protocol["frame_sampling_mode"]
             or row["demo_episode_id"] != protocol["demonstrations"][task_id]["episode_id"]
             or type(row["success"]) is not bool
-            or row["replans"] < 1
-            or row["replans"] != len(row["replan_model_keys"])
-            or len(row["rollout_model_key"]) != 2
-            or any(len(key) != 2 for key in row["replan_model_keys"])
+            or (not historical and (type(row["replans"]) is not int or row["replans"] < 1))
         ):
             raise ValueError(f"Invalid rollout record for task {task_id}, state {row['initial_state_index']}")
+        if not historical and protocol.get("model_rng_mode", "paired") == "paired":
+            if (
+                row["replans"] != len(row["replan_model_keys"])
+                or len(row["rollout_model_key"]) != 2
+                or any(len(key) != 2 for key in row["replan_model_keys"])
+            ):
+                raise ValueError(f"Invalid model RNG for task {task_id}, state {row['initial_state_index']}")
 
 
 def validate_demos(server_log, protocol, preflight, task_ids):
@@ -63,6 +67,7 @@ def validate_demos(server_log, protocol, preflight, task_ids):
             or actual["actions_shape"] != [128, 7]
         ):
             raise ValueError(f"Live dataset differs from the lock for task {task_id}")
+    return {str(task_id): loaded[task_id] for task_id in task_ids}
 
 
 def stop(process):
@@ -76,7 +81,7 @@ def stop(process):
         process.wait()
 
 
-def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, preflight):
+def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, preflight, audit=None):
     journal = attempt / f"{suite}-rollouts.jsonl"
     aggregate = attempt / f"{suite}.json"
     command = [
@@ -109,19 +114,34 @@ def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, prefl
                 raise RuntimeError(f"{suite} client exited with status {client.returncode}")
         finally:
             stop(client)
+            if audit is not None:
+                write_json(attempt / f"{suite}-exit-status.json", {"returncode": client.returncode})
     records = jsonl(journal)
     task_ids = tasks_in_suite(protocol, suite)
     validate_records(records, protocol, task_ids)
     validate_demos(attempt / "server.log", protocol, preflight, task_ids)
     if read_json(aggregate)["summary"]["total_successes"] != sum(row["success"] for row in records):
         raise ValueError("Client's aggregate disagrees with rollout journal")
-    write_json(folder / f"{suite}-accepted.json", {
+    if audit is not None:
+        audit(records, task_ids, journal.parent)
+    accepted_dir = attempt if protocol.get("model_rng_mode") == "continuous" else folder
+    write_json(accepted_dir / f"{suite}-accepted.json", {
         "attempt": attempt.name, "journal": journal.name, "accepted_at_utc": now(),
     })
     print(f"{now()} {folder.parent.name}/{folder.name} {suite}: accepted {len(records)} rollouts", flush=True)
 
 
-def run_condition(folder, port, videos, preflight, manifest_hash):
+def server_command(protocol, port, protocol_path):
+    return [
+        ".venv/bin/python", "-u", "scripts/serve_policy.py", "--host", "127.0.0.1", "--port", str(port),
+        "policy:checkpoint", "--policy.inference-dtype", protocol["checkpoint_load_dtype"],
+        "--policy.local-files-only", "--policy.config", "ContextFlow",
+        "--policy.dir", str(Path("checkpoints") / protocol["checkpoint"]),
+        "--policy.demo-protocol", str(protocol_path),
+    ]
+
+
+def run_condition(folder, port, videos, preflight, manifest_hash, audit=None):
     protocol = read_json(folder / "protocol.json")
     if (
         protocol["demonstration_group"] != folder.parent.name
@@ -132,25 +152,33 @@ def run_condition(folder, port, videos, preflight, manifest_hash):
     ):
         raise ValueError(f"Condition protocol/settings mismatch: {folder}")
 
-    def pending_suites():
-        return [suite for suite in protocol["suite_order"] if not (folder / f"{suite}-accepted.json").exists()]
+    continuous = protocol.get("model_rng_mode") == "continuous"
+
+    def pending_suites(directory):
+        return [suite for suite in protocol["suite_order"] if not (directory / f"{suite}-accepted.json").exists()]
+
+    accepted_dir = folder
+    if continuous:
+        accepted_dir = next((
+            path.parent for path in sorted(folder.glob("attempt-*/status.json"))
+            if read_json(path)["status"] == "finished" and not pending_suites(path.parent)
+        ), None)
 
     for _ in range(4):
-        pending = pending_suites()
+        pending = pending_suites(accepted_dir) if accepted_dir is not None else protocol["suite_order"]
         if not pending:
             break
-        attempt = folder / f"attempt-{len(list(folder.glob('attempt-*'))) + 1:02d}"
+        last_attempt = max((int(path.name.split("-")[1]) for path in folder.glob("attempt-*")), default=0)
+        attempt = folder / f"attempt-{last_attempt + 1:02d}"
         attempt.mkdir()
         server = None
-        command = [
-            ".venv/bin/python", "-u", "scripts/serve_policy.py", "--host", "127.0.0.1", "--port", str(port),
-            "policy:checkpoint", "--policy.inference-dtype", protocol["checkpoint_load_dtype"],
-            "--policy.local-files-only", "--policy.config", "ContextFlow",
-            "--policy.dir", str(Path("checkpoints") / protocol["checkpoint"]),
-            "--policy.demo-protocol", str(folder / "protocol.json"),
-        ]
+        spec = folder / "protocol.json"
+        if audit is not None:
+            write_json(attempt / "protocol.json", protocol)
+        command = server_command(protocol, port, spec)
         write_json(attempt / "server-command.json", command)
         began = now()
+        status = {"status": "finished", "started_at_utc": began}
         try:
             with (attempt / "server.log").open("x") as log:
                 server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
@@ -158,24 +186,30 @@ def run_condition(folder, port, videos, preflight, manifest_hash):
                 print(f"{began} {folder.parent.name}/{folder.name}: server PID {server.pid}", flush=True)
                 wait_for_server(server, port)
                 for suite in pending:
-                    evaluate_suite(folder, attempt, protocol, suite, server, port, videos, preflight)
-            write_json(attempt / "status.json", {"status": "finished", "started_at_utc": began, "ended_at_utc": now()})
-        except (OSError, RuntimeError, ValueError, KeyError) as exc:
-            write_json(attempt / "status.json", {
-                "status": "infrastructure error",
-                "reason": repr(exc),
-                "started_at_utc": began,
-                "ended_at_utc": now(),
-            })
+                    evaluate_suite(folder, attempt, protocol, suite, server, port, videos, preflight, audit)
+                if server.poll() is not None:
+                    raise RuntimeError(f"Policy server exited with status {server.returncode}")
+        except (OSError, RuntimeError, ValueError, KeyError, KeyboardInterrupt) as exc:
+            status.update(status="infrastructure error", reason=repr(exc))
             print(f"{now()} {attempt}: {exc!r}", flush=True)
+            if isinstance(exc, KeyboardInterrupt):
+                raise
         finally:
             stop(server)
-    if pending_suites():
-        raise RuntimeError(f"{folder} has unfinished suites after four attempts: {pending_suites()}")
+            status["ended_at_utc"] = now()
+            if audit is not None:
+                status["server_returncode"] = server.returncode if server is not None else None
+            write_json(attempt / "status.json", status)
+        if continuous and status["status"] == "finished":
+            accepted_dir = attempt
+    if accepted_dir is None or pending_suites(accepted_dir):
+        raise RuntimeError(f"{folder} has unfinished suites after four attempts")
 
     records = []
     for suite in protocol["suite_order"]:
-        accepted = read_json(folder / f"{suite}-accepted.json")
+        accepted = read_json(accepted_dir / f"{suite}-accepted.json")
+        if continuous and accepted["attempt"] != accepted_dir.name:
+            raise ValueError("Continuous RNG requires both suites from the same attempt")
         records.extend(jsonl(folder / accepted["attempt"] / accepted["journal"]))
     validate_records(records, protocol, list(TASK_ORDER))
     temp = folder / "rollouts.tmp"
@@ -184,11 +218,14 @@ def run_condition(folder, port, videos, preflight, manifest_hash):
             stream.write(json.dumps(row) + "\n")
     temp.replace(folder / "rollouts.jsonl")
     if not (folder / "completed.json").exists():
-        write_json(folder / "completed.json", {
+        completed = {
             "ended_at_utc": now(),
             "valid_rollouts": len(records),
             "successes_by_task": dict(Counter(row["task_id"] for row in records if row["success"])),
-        })
+        }
+        if continuous:
+            completed["attempt"] = accepted_dir.name
+        write_json(folder / "completed.json", completed)
     print(f"{now()} {folder.parent.name}/{folder.name}: verified {len(records)} valid rollouts", flush=True)
 
 

@@ -80,13 +80,16 @@ def verify_candidate(source, revision, recorded, episode, task_id, length):
         raise ValueError(f"Invalid task, episode, or frame indices in {source}")
 
 
-def describe_demo(task_id, episode, length, source, expected_sha256):
-    digest = hashlib.file_digest(source.open("rb"), "sha256").hexdigest()
+def describe_demo(task_id, episode, length, source, expected_sha256, sampling=None):
+    with source.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest != expected_sha256:
         raise ValueError(f"Chosen episode bytes do not match the pinned download etag: {source}")
     table = pq.read_table(source, columns=["image", "wrist_image"])
     frames = {}
-    for mode, indices in frame_indices(task_id, episode, length).items():
+    if sampling is None:
+        sampling = frame_indices(task_id, episode, length)
+    for mode, indices in sampling.items():
         selected = table.take(indices)
         views = {}
         for view in ("image", "wrist_image"):

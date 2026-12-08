@@ -69,7 +69,7 @@ class Args:
 
     seed: int = 7  # Random Seed (for reproducibility)
 
-    # Optional paired evaluation. Both paths must be provided together.
+    # Optional audited evaluation. Both paths must be provided together.
     rollout_protocol: str = ""
     rollout_results_path: str = ""
 
@@ -116,10 +116,19 @@ def eval_libero(args: Args) -> None:
         raise ValueError(f"Unknown task suite: {args.task_suite_name}")
 
     protocol = None
+    paired_rng = False
+    smoke_replan_limit = 0
     if bool(args.rollout_protocol) != bool(args.rollout_results_path):
         raise ValueError("Paired evaluation requires both a protocol and a rollout results path")
     if args.rollout_protocol:
         protocol = json.loads(pathlib.Path(args.rollout_protocol).read_text())
+        rng_mode = protocol.get("model_rng_mode", "paired")
+        if rng_mode not in ("paired", "continuous"):
+            raise ValueError(f"Unknown model RNG protocol: {rng_mode}")
+        paired_rng = rng_mode == "paired"
+        smoke_replan_limit = protocol.get("smoke_first_rollout_replan_limit", 0)
+        if smoke_replan_limit and (protocol.get("status") != "smoke only" or smoke_replan_limit < 1):
+            raise ValueError("A replan limit is only allowed for a smoke run")
         current = {
             "seed": args.seed,
             "replan_steps": args.replan_steps,
@@ -184,6 +193,7 @@ def eval_libero(args: Args) -> None:
             replay_images = []
             rollout_key = None
             sample_keys = []
+            replans = 0
 
             logging.info(f"Starting episode {task_episodes+1}...")
             while t < max_steps + args.num_steps_wait:
@@ -194,6 +204,9 @@ def eval_libero(args: Args) -> None:
                         obs, reward, done, info = env.step(LIBERO_DUMMY_ACTION)
                         t += 1
                         continue
+
+                    if smoke_replan_limit and episode_idx == 0 and not action_plan and replans == smoke_replan_limit:
+                        break
 
                     # Get preprocessed image
                     # IMPORTANT: rotate 180 degrees to match train preprocessing
@@ -227,23 +240,24 @@ def eval_libero(args: Args) -> None:
                             "split": "test",
                         }
                         # Query model to get action
-                        if protocol is not None:
+                        if paired_rng:
                             element["rollout_rng"] = {
                                 "base_seed": protocol["model_rng_seed"],
                                 "initial_state_index": episode_idx,
-                                "replan_index": len(sample_keys),
+                                "replan_index": replans,
                             }
                         response = client.infer(element)
                         action_chunk = response["actions"]
-                        if protocol is not None:
+                        replans += 1
+                        if paired_rng:
                             keys = response["rollout_rng"]
                             response_rollout_key = keys["rollout_key"].tolist()
                             if rollout_key is not None and response_rollout_key != rollout_key:
                                 raise ValueError("Server changed the model key within a rollout")
                             rollout_key = response_rollout_key
                             sample_keys.append(keys["sample_key"].tolist())
-                            if action_chunk.shape != (50, 7) or not np.isfinite(action_chunk).all():
-                                raise ValueError("Server returned invalid action data")
+                        if protocol is not None and (action_chunk.shape != (50, 7) or not np.isfinite(action_chunk).all()):
+                            raise ValueError("Server returned invalid action data")
                         assert (
                             len(action_chunk) >= args.replan_steps
                         ), f"We want to replan every {args.replan_steps} steps, but policy only predicts {len(action_chunk)} steps."
@@ -288,10 +302,12 @@ def eval_libero(args: Args) -> None:
                     "initial_state_index": episode_idx,
                     "initial_state_sha256": hashlib.sha256(np.asarray(initial_state).tobytes()).hexdigest(),
                     "success": bool(done),
-                    "replans": len(sample_keys),
-                    "rollout_model_key": rollout_key,
-                    "replan_model_keys": sample_keys,
+                    "replans": replans,
                 }
+                if paired_rng:
+                    record.update(rollout_model_key=rollout_key, replan_model_keys=sample_keys)
+                if protocol["frame_sampling_mode"] == "middle_60_uniform":
+                    record["video"] = str(pathlib.Path(args.video_out_path) / f"rollout_{task_segment}_ep{episode_idx:03d}_{suffix}.mp4")
                 with pathlib.Path(args.rollout_results_path).open("a") as journal:
                     journal.write(json.dumps(record) + "\n")
 
