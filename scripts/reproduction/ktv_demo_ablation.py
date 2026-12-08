@@ -1,4 +1,4 @@
-"""Prepare and run a paired, six-condition ContextFlow LIBERO frame ablation."""
+"""Prepare and run a paired ContextFlow LIBERO frame ablation."""
 
 import argparse
 from collections import Counter
@@ -102,6 +102,12 @@ def load_config(config_path):
     if type(config["unseen_only"]) is not bool:
         raise ValueError("unseen_only must be a boolean")
 
+    groups = (*GROUPS, "C") if any("C" in task for task in config["tasks"]) else GROUPS
+    if "C" in groups:
+        missing = [str(task["task_index"]) for task in config["tasks"] if task.get("C") is None]
+        if missing:
+            raise ValueError(f"Missing C episode IDs for tasks {', '.join(missing)}")
+    episodes_by_id = {row["episode_index"]: row["tasks"] for row in jsonl(dataset / "meta/episodes.jsonl")}
     tasks = {}
     for task in config["tasks"]:
         task_id = task["task_index"]
@@ -110,12 +116,15 @@ def load_config(config_path):
             raise ValueError(f"Invalid suite or duplicate/unknown dataset task: {task}")
         if config["unseen_only"] and tasks_by_id[task_id] not in LIBERO_UNSEEN_TASKS:
             raise ValueError(f"Task {task_id} is outside the unseen split")
-        episode_ids = [task[group] for group in GROUPS]
-        if any(type(ep) is not int or ep < 0 for ep in episode_ids) or len(set(episode_ids)) != len(GROUPS):
-            raise ValueError(f"Set distinct LeRobot episode IDs for A and B for task {task_id}")
+        episode_ids = [task.get(group) for group in groups]
+        if any(type(ep) is not int or ep < 0 for ep in episode_ids) or len(set(episode_ids)) != len(groups):
+            raise ValueError(f"Set distinct LeRobot episode IDs for {'/'.join(groups)} for task {task_id}")
+        for group, episode in zip(groups, episode_ids, strict=True):
+            if tasks_by_id[task_id] not in episodes_by_id.get(episode, ()):
+                raise ValueError(f"Episode {episode} in group {group} does not belong to task {task_id}")
         tasks[task_id] = {**task, "task": tasks_by_id[task_id]}
     if not tasks:
-        raise ValueError("Specify at least one LIBERO task with A and B episode IDs")
+        raise ValueError("Specify at least one LIBERO task with demonstration episode IDs")
 
     ktv = config["ktv"]
     maximum = ktv["max_candidates"]
@@ -210,10 +219,10 @@ def describe_demo(dataset, info, task_id, episode, ktv, encode):
 
 
 def condition_protocols(manifest, digest):
-    for group in GROUPS:
+    for group, demos in manifest["groups"].items():
         for mode in MODES:
             demonstrations = {}
-            for task, demo in manifest["groups"][group].items():
+            for task, demo in demos.items():
                 spec = demo["sampling"][mode]
                 demonstrations[task] = {
                     **{key: demo[key] for key in ("episode_id", "total_frames", "source_sha256")},
@@ -239,10 +248,10 @@ def prepare(config_path, run_dir):
     dataset = Path(common["lerobot_home"]) / "physical-intelligence/libero"
     info = read_json(dataset / "meta/info.json")
     encode = DinoFeatures(common["ktv"])
-    groups = {group: {} for group in GROUPS}
+    groups = {group: {} for group in (*GROUPS, "C") if group in common["tasks"][0]}
     for task in common["tasks"]:
         task_id = task["task_index"]
-        for group in GROUPS:
+        for group in groups:
             episode = task[group]
             try:
                 demo = describe_demo(dataset, info, task_id, episode, common["ktv"], encode)
@@ -271,11 +280,17 @@ def prepare(config_path, run_dir):
 
 
 def write_results(run_dir, protocols):
+    from report_new_demo_ablation import expected_model_keys
+
     reference = None
+    journals = {}
     summary = {}
     for folder, protocol in protocols:
         records = jsonl(run_dir / folder / "rollouts.jsonl")
         validate_records(records, protocol, protocol["task_evaluation_order"])
+        journals[folder] = records
+        if any(len(row["initial_state_sha256"]) != 64 for row in records):
+            raise ValueError(f"Invalid initial state hash: {folder}")
         paired = [(row["initial_state_sha256"], row["rollout_model_key"]) for row in records]
         if reference is None:
             reference = paired
@@ -293,11 +308,26 @@ def write_results(run_dir, protocols):
                     "frame_indices": protocol["demonstrations"][str(task)]["frame_indices"],
                     "successes": successes[task],
                     "rollouts": protocol["trials_per_task"],
+                    "success_rate": successes[task] / protocol["trials_per_task"],
                 }
                 for task in protocol["task_evaluation_order"]
             },
         }
-    write_json(run_dir / "comparison.json", summary)
+    coordinates = [(row["task_id"], row["initial_state_index"]) for row in next(iter(journals.values()))]
+    keys = expected_model_keys(
+        coordinates, max(row["replans"] for records in journals.values() for row in records),
+        base_seed=protocols[0][1]["model_rng_seed"],
+    )
+    for folder, records in journals.items():
+        for row in records:
+            coordinate = row["task_id"], row["initial_state_index"]
+            rollout_key, replan_keys = keys[coordinate]
+            if row["rollout_model_key"] != rollout_key or row["replan_model_keys"] != replan_keys[:row["replans"]]:
+                raise ValueError(f"Model RNG differs from the locked derivation: {folder} at {coordinate}")
+    pending = run_dir / "comparison.json.tmp"
+    pending.unlink(missing_ok=True)
+    write_json(pending, summary)
+    pending.replace(run_dir / "comparison.json")
 
 
 def run(run_dir, port, *, dry_run):
@@ -318,7 +348,8 @@ def run(run_dir, port, *, dry_run):
         print(f"export JAX_DEFAULT_MATMUL_PRECISION={common['JAX_DEFAULT_MATMUL_PRECISION']}")
         for relative, protocol in protocols:
             folder = run_dir / relative
-            print(f"{relative}\n  {shlex.join(server_command(folder, protocol, port))}")
+            command = server_command(protocol, port, folder / "protocol.json")
+            print(f"{relative}\n  {shlex.join(command)}")
             for suite in protocol["suite_order"]:
                 command = client_command(folder, folder / "attempt-01", protocol, suite, port, videos)
                 print(f"  {shlex.join(command)}")
@@ -341,7 +372,8 @@ def run(run_dir, port, *, dry_run):
             preflight = read_json(preflight_path)
             for relative, _ in protocols:
                 run_condition(
-                    run_dir / relative, port, videos, preflight[str(relative)], digest, common["task_evaluation_order"]
+                    run_dir / relative, port, videos, preflight[str(relative)], digest,
+                    task_order=common["task_evaluation_order"],
                 )
             write_results(run_dir, protocols)
         except (Exception, KeyboardInterrupt) as exc:
@@ -355,13 +387,13 @@ def main():
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    prep = commands.add_parser("prepare", help="Extract DINOv2 features and lock six protocols")
+    prep = commands.add_parser("prepare", help="Extract DINOv2 features and lock all configured protocols")
     prep.add_argument("config", type=Path)
     prep.add_argument("run_dir", type=Path)
-    evaluate = commands.add_parser("run", help="Run all six prepared conditions")
+    evaluate = commands.add_parser("run", help="Run all prepared conditions")
     evaluate.add_argument("run_dir", type=Path)
     evaluate.add_argument("--port", type=int, default=8177)
-    evaluate.add_argument("--dry-run", action="store_true", help="Print the six command sets without starting them")
+    evaluate.add_argument("--dry-run", action="store_true", help="Print the command sets without starting them")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.config, args.run_dir)

@@ -97,13 +97,16 @@ def describe_sampled_views(table, indices, episode):
     return views
 
 
-def describe_demo(task_id, episode, length, source, expected_sha256):
-    digest = hashlib.file_digest(source.open("rb"), "sha256").hexdigest()
+def describe_demo(task_id, episode, length, source, expected_sha256, sampling=None):
+    with source.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest != expected_sha256:
         raise ValueError(f"Chosen episode bytes do not match the pinned download etag: {source}")
     table = pq.read_table(source, columns=["image", "wrist_image"])
     frames = {}
-    for mode, indices in frame_indices(task_id, episode, length).items():
+    if sampling is None:
+        sampling = frame_indices(task_id, episode, length)
+    for mode, indices in sampling.items():
         frames[mode] = {"frame_indices": indices, "views": describe_sampled_views(table, indices, episode)}
     return {
         "task_id": task_id,

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from openpi.training.custom_dataset import CustomLeRobotDataset
-from prepare_new_demo_ablation import GROUPS, MODES, TASK_ORDER, read_json, write_json
+from prepare_new_demo_ablation import MODES, TASK_ORDER, read_json, write_json
 
 
 def digest(array):
@@ -30,7 +30,7 @@ def check_demonstrations(run_dir, modes=MODES, task_order=TASK_ORDER):
     )
     available = dataset.task_to_episode.copy()
     checks = {}
-    for group in GROUPS:
+    for group in manifest["groups"]:
         reference_numeric_digests = {}
         for mode in modes:
             key = f"{group}/{mode}"
