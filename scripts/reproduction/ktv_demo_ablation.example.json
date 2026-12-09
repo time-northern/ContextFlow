@@ -1,4 +1,6 @@
 {
+  "demo_source": "libero",
+  "demo_frame_count": 8,
   "checkpoint": "checkpoints/ContextFlow/ContextFlow_run1/19999",
   "lerobot_home": "datasets",
   "tasks": [

@@ -1,4 +1,4 @@
-"""Prepare and run a paired ContextFlow LIBERO frame ablation."""
+"""Prepare paired ContextFlow frame protocols and run LIBERO ablations."""
 
 import argparse
 from collections import Counter
@@ -12,15 +12,16 @@ import signal
 import sys
 from time import perf_counter
 
-from export_expert_demos import decode
 import numpy as np
-from prepare_new_demo_ablation import FRAME_COUNT
+from PIL import Image
+from prepare_demo_protocol import condition_protocols
+from prepare_demo_protocol import load_demo_config
+from prepare_demo_protocol import prepare_protocols
+from prepare_demo_protocol import uniform_sampling
 from prepare_new_demo_ablation import GROUPS
-from prepare_new_demo_ablation import describe_sampled_views
 from prepare_new_demo_ablation import jsonl
 from prepare_new_demo_ablation import read_json
 from prepare_new_demo_ablation import write_json
-import pyarrow.parquet as pq
 from run_new_demo_ablation import client_command
 from run_new_demo_ablation import interrupted
 from run_new_demo_ablation import now
@@ -28,10 +29,10 @@ from run_new_demo_ablation import run_condition
 from run_new_demo_ablation import server_command
 from run_new_demo_ablation import validate_records
 
-from openpi.training.config_libero import LIBERO_UNSEEN_TASKS
+from openpi.training.demo_frame_sampling import demo_frame_count
+from openpi.training.demo_frame_sampling import demo_source
 from openpi.training.demo_frame_sampling import ktv_candidate_indices
 from openpi.training.demo_frame_sampling import ktv_kmeans_indices
-from openpi.training.demo_frame_sampling import uniform_frame_indices
 
 MODES = ("full_uniform", "half_uniform", "ktv_dino_kmeans")
 MAX_STEPS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520}
@@ -47,7 +48,7 @@ class DinoFeatures:
         self.settings = settings
         self.model = None
 
-    def __call__(self, image_column, candidates):
+    def __call__(self, read_frames, candidates):
         import torch  # noqa: PLC0415
 
         if self.model is None:
@@ -80,20 +81,16 @@ class DinoFeatures:
         batch_size = self.settings["batch_size"]
         with torch.inference_mode():
             for start in range(0, len(candidates), batch_size):
-                images = image_column.take(candidates[start : start + batch_size]).to_pylist()
-                pixels = torch.stack([self.transform(decode(image)) for image in images]).to("cuda")
+                images = read_frames(candidates[start : start + batch_size])
+                pixels = torch.stack([self.transform(Image.fromarray(image)) for image in images]).to("cuda")
                 batches.append(self.model(pixel_values=pixels).pooler_output.cpu().numpy())
         return np.concatenate(batches)
 
 
-def load_config(config_path):
-    config = read_json(config_path)
+def load_libero_evaluation_config(config, tasks):
     checkpoint = Path(config["checkpoint"]).expanduser().resolve()
     if not (checkpoint / "params").is_dir() or not (checkpoint / "assets").is_dir():
         raise ValueError(f"Set checkpoint to a ContextFlow step directory with params/ and assets/: {checkpoint}")
-    home = Path(config["lerobot_home"]).expanduser().resolve()
-    dataset = home / "physical-intelligence/libero"
-    tasks_by_id = {row["task_index"]: row["task"] for row in jsonl(dataset / "meta/tasks.jsonl")}
     if type(config["trials_per_task"]) is not int or not 1 <= config["trials_per_task"] <= 50:
         raise ValueError("trials_per_task must be an integer from 1 to 50")
     for key in ("seed", "model_rng_seed"):
@@ -101,53 +98,18 @@ def load_config(config_path):
             raise ValueError(f"{key} must be an unsigned 32-bit integer")
     if type(config["unseen_only"]) is not bool:
         raise ValueError("unseen_only must be a boolean")
+    for task in tasks:
+        if task.get("suite") not in MAX_STEPS:
+            raise ValueError(f"Invalid LIBERO suite for task {task['task_index']}: {task.get('suite')}")
 
-    groups = (*GROUPS, "C") if any("C" in task for task in config["tasks"]) else GROUPS
-    if "C" in groups:
-        missing = [str(task["task_index"]) for task in config["tasks"] if task.get("C") is None]
-        if missing:
-            raise ValueError(f"Missing C episode IDs for tasks {', '.join(missing)}")
-    episodes_by_id = {row["episode_index"]: row["tasks"] for row in jsonl(dataset / "meta/episodes.jsonl")}
-    tasks = {}
-    for task in config["tasks"]:
-        task_id = task["task_index"]
-        suite = task["suite"]
-        if type(task_id) is not int or task_id not in tasks_by_id or task_id in tasks or suite not in MAX_STEPS:
-            raise ValueError(f"Invalid suite or duplicate/unknown dataset task: {task}")
-        if config["unseen_only"] and tasks_by_id[task_id] not in LIBERO_UNSEEN_TASKS:
-            raise ValueError(f"Task {task_id} is outside the unseen split")
-        episode_ids = [task.get(group) for group in groups]
-        if any(type(ep) is not int or ep < 0 for ep in episode_ids) or len(set(episode_ids)) != len(groups):
-            raise ValueError(f"Set distinct LeRobot episode IDs for {'/'.join(groups)} for task {task_id}")
-        for group, episode in zip(groups, episode_ids, strict=True):
-            if tasks_by_id[task_id] not in episodes_by_id.get(episode, ()):
-                raise ValueError(f"Episode {episode} in group {group} does not belong to task {task_id}")
-        tasks[task_id] = {**task, "task": tasks_by_id[task_id]}
-    if not tasks:
-        raise ValueError("Specify at least one LIBERO task with demonstration episode IDs")
-
-    ktv = config["ktv"]
-    maximum = ktv["max_candidates"]
-    if maximum is not None and (type(maximum) is not int or maximum < FRAME_COUNT):
-        raise ValueError(f"ktv.max_candidates must be null or an integer >= {FRAME_COUNT}")
-    if type(ktv["batch_size"]) is not int or ktv["batch_size"] < 1:
-        raise ValueError("ktv.batch_size must be a positive integer")
-    model = ktv["dinov2_model"]
-    if model != DINO_MODEL:
-        model = Path(model).expanduser().resolve()
-        if not (model / "config.json").is_file():
-            raise ValueError(f"DINOv2 must be {DINO_MODEL} or a local snapshot directory: {model}")
-        model = str(model)
-
-    suite_order = list(dict.fromkeys(task["suite"] for task in tasks.values()))
-    task_order = [tid for suite in suite_order for tid, task in tasks.items() if task["suite"] == suite]
+    suite_order = list(dict.fromkeys(task["suite"] for task in tasks))
+    tasks = [task for suite in suite_order for task in tasks if task["suite"] == suite]
     return {
         "checkpoint": str(checkpoint),
         "checkpoint_load_dtype": "float32",
         "JAX_DEFAULT_MATMUL_PRECISION": "float32",
-        "lerobot_home": str(home),
-        "tasks": [tasks[tid] for tid in task_order],
-        "task_evaluation_order": task_order,
+        "tasks": tasks,
+        "task_evaluation_order": [task["task_index"] for task in tasks],
         "suite_order": suite_order,
         "select_protocol_tasks": True,
         "unseen_only": config["unseen_only"],
@@ -159,44 +121,42 @@ def load_config(config_path):
         "num_steps_wait": 10,
         "resize_size": 224,
         "max_steps": {suite: MAX_STEPS[suite] for suite in suite_order},
-        "ktv": {**ktv, "dinov2_model": model, "revision": DINO_REVISION if model == DINO_MODEL else None},
     }
 
 
-def describe_demo(dataset, info, task_id, episode, ktv, encode):
-    source = dataset / info["data_path"].format(
-        episode_chunk=episode // info["chunks_size"],
-        episode_index=episode,
-    )
-    table = pq.read_table(source, columns=["frame_index", "episode_index", "task_index", "image", "wrist_image"])
-    length = len(table)
-    if (
-        table["frame_index"].to_pylist() != list(range(length))
-        or set(table["episode_index"].to_pylist()) != {episode}
-        or set(table["task_index"].to_pylist()) != {task_id}
-    ):
-        raise ValueError("Dataset rows do not match the configured episode, task, or original frame sequence")
+def load_config(config_path):
+    config = read_json(config_path)
+    libero = demo_source(config) == "libero"
+    common, groups = load_demo_config(config, required_groups=GROUPS if libero else ())
+    if libero:
+        common.update(load_libero_evaluation_config(config, common["tasks"]))
+    common["frame_sampling_modes"] = list(MODES if libero else ("full_uniform", "ktv_dino_kmeans"))
 
-    specs = {}
-    for mode in MODES[:2]:
-        start = perf_counter()
-        first_half = mode == "half_uniform"
-        indices = uniform_frame_indices(length, FRAME_COUNT, first_half=first_half).tolist()
-        specs[mode] = {
-            "frame_indices": indices,
-            "sampling": {
-                "method": mode,
-                "candidate_count": length // 2 if first_half else length,
-                "preprocessing_seconds": perf_counter() - start,
-            },
-        }
+    count = demo_frame_count(common)
+    ktv = {"dinov2_model": DINO_MODEL, "batch_size": 32, "max_candidates": None, **config.get("ktv", {})}
+    maximum = ktv["max_candidates"]
+    if maximum is not None and (type(maximum) is not int or maximum < count):
+        raise ValueError(f"ktv.max_candidates must be null or an integer >= {count}")
+    if type(ktv["batch_size"]) is not int or ktv["batch_size"] < 1:
+        raise ValueError("ktv.batch_size must be a positive integer")
+    model = ktv["dinov2_model"]
+    if model != DINO_MODEL:
+        model = Path(model).expanduser().resolve()
+        if not (model / "config.json").is_file():
+            raise ValueError(f"DINOv2 must be {DINO_MODEL} or a local snapshot directory: {model}")
+        model = str(model)
+    common["ktv"] = {**ktv, "dinov2_model": model, "revision": DINO_REVISION if model == DINO_MODEL else None}
+    return common, groups
 
-    candidates = ktv_candidate_indices(length, FRAME_COUNT, ktv["max_candidates"])
+
+def select_ktv_frames(trajectory, count, ktv, encode):
+    length = trajectory.length
+    candidates = ktv_candidate_indices(length, count, ktv["max_candidates"])
     start = perf_counter()
-    features = encode(table[SELECTION_VIEW], candidates)
+    features = encode(lambda indices: trajectory.read_view(SELECTION_VIEW, indices), candidates)
     encoded_at = perf_counter()
-    indices, supplements = ktv_kmeans_indices(features, candidates, FRAME_COUNT)
-    specs["ktv_dino_kmeans"] = {
+    indices, supplements = ktv_kmeans_indices(features, candidates, count)
+    return {
         "frame_indices": indices,
         "sampling": {
             "method": "ktv_dino_kmeans",
@@ -211,76 +171,28 @@ def describe_demo(dataset, info, task_id, episode, ktv, encode):
             "supplement_rule": SUPPLEMENT_RULE if supplements else None,
         },
     }
-    for spec in specs.values():
-        spec["views"] = describe_sampled_views(table, spec["frame_indices"], episode)
-    with source.open("rb") as stream:
-        source_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-    return {"episode_id": episode, "total_frames": length, "source_sha256": source_hash, "sampling": specs}
-
-
-def condition_protocols(manifest, digest):
-    for group, demos in manifest["groups"].items():
-        for mode in MODES:
-            demonstrations = {}
-            for task, demo in demos.items():
-                spec = demo["sampling"][mode]
-                demonstrations[task] = {
-                    **{key: demo[key] for key in ("episode_id", "total_frames", "source_sha256")},
-                    **spec,
-                    "sampling": {**spec["sampling"], "demonstration_group": group},
-                }
-            yield (
-                Path(group) / mode,
-                {
-                    **manifest["common"],
-                    "demonstration_group": group,
-                    "frame_sampling_mode": mode,
-                    "demonstration_manifest_sha256": digest,
-                    "demonstrations": demonstrations,
-                },
-            )
 
 
 def prepare(config_path, run_dir):
-    if run_dir.exists():
-        raise FileExistsError(f"Run directory exists: {run_dir}")
-    common = load_config(config_path)
-    dataset = Path(common["lerobot_home"]) / "physical-intelligence/libero"
-    info = read_json(dataset / "meta/info.json")
-    encode = DinoFeatures(common["ktv"])
-    groups = {group: {} for group in (*GROUPS, "C") if group in common["tasks"][0]}
-    for task in common["tasks"]:
-        task_id = task["task_index"]
-        for group in groups:
-            episode = task[group]
-            try:
-                demo = describe_demo(dataset, info, task_id, episode, common["ktv"], encode)
-            except (OSError, ValueError, RuntimeError) as exc:
-                raise ValueError(f"Demonstration {group}, task {task_id}, episode {episode}: {exc}") from exc
-            groups[group][str(task_id)] = demo
-            for spec in demo["sampling"].values():
-                logger.info(
-                    "%s task=%d episode=%d %s frames=%s",
-                    group,
-                    task_id,
-                    episode,
-                    spec["sampling"],
-                    spec["frame_indices"],
-                )
+    common, groups = load_config(config_path)
+    settings = common["ktv"]
+    encode = DinoFeatures(settings)
+    count = demo_frame_count(common)
 
-    manifest = {"common": common, "groups": groups}
-    run_dir.mkdir(parents=True)
-    manifest_path = run_dir / "demonstrations.json"
-    write_json(manifest_path, manifest)
-    digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    for relative, protocol in condition_protocols(manifest, digest):
-        folder = run_dir / relative
-        folder.mkdir(parents=True)
-        write_json(folder / "protocol.json", protocol)
+    def select(trajectory):
+        specs = {}
+        for mode in common["frame_sampling_modes"]:
+            if mode == "ktv_dino_kmeans":
+                specs[mode] = select_ktv_frames(trajectory, count, settings, encode)
+            else:
+                specs[mode] = uniform_sampling(trajectory.length, count, mode)
+        return specs
+
+    prepare_protocols(common, groups, run_dir, select)
 
 
 def write_results(run_dir, protocols):
-    from report_new_demo_ablation import expected_model_keys
+    from report_new_demo_ablation import expected_model_keys  # noqa: PLC0415
 
     reference = None
     journals = {}
@@ -335,7 +247,10 @@ def run(run_dir, port, *, dry_run):
     manifest = read_json(manifest_path)
     common = manifest["common"]
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    protocols = list(condition_protocols(manifest, digest))
+    if demo_source(common) == "robomemarena":
+        raise ValueError("For RoboMemArena tasks, preflight the protocols and use the RoboMemArena evaluation benchmark")
+    modes = common.get("frame_sampling_modes", MODES)
+    protocols = list(condition_protocols(manifest, digest, modes))
     videos = run_dir / "videos"
     for relative, protocol in protocols:
         if read_json(run_dir / relative / "protocol.json") != protocol:
@@ -368,7 +283,7 @@ def run(run_dir, port, *, dry_run):
         try:
             preflight_path = run_dir / "all-demo-loads.json"
             if not preflight_path.exists():
-                write_json(preflight_path, check_demonstrations(run_dir, MODES, common["task_evaluation_order"]))
+                write_json(preflight_path, check_demonstrations(run_dir, modes, common["task_evaluation_order"]))
             preflight = read_json(preflight_path)
             for relative, _ in protocols:
                 run_condition(
@@ -390,7 +305,7 @@ def main():
     prep = commands.add_parser("prepare", help="Extract DINOv2 features and lock all configured protocols")
     prep.add_argument("config", type=Path)
     prep.add_argument("run_dir", type=Path)
-    evaluate = commands.add_parser("run", help="Run all prepared conditions")
+    evaluate = commands.add_parser("run", help="Run all prepared LIBERO conditions")
     evaluate.add_argument("run_dir", type=Path)
     evaluate.add_argument("--port", type=int, default=8177)
     evaluate.add_argument("--dry-run", action="store_true", help="Print the command sets without starting them")

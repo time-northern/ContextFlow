@@ -1,48 +1,75 @@
-
 """Check all locked frames through the actual ContextFlow demo loader before formal trials."""
+
 import argparse
 import hashlib
-import json
 import logging
 from pathlib import Path
 
 import numpy as np
+from prepare_new_demo_ablation import MODES
+from prepare_new_demo_ablation import TASK_ORDER
+from prepare_new_demo_ablation import read_json
+from prepare_new_demo_ablation import write_json
 
-from openpi.training.custom_dataset import CustomLeRobotDataset
-from prepare_new_demo_ablation import MODES, TASK_ORDER, read_json, write_json
+from openpi.training.demo_frame_sampling import demo_frame_count
+from openpi.training.demo_frame_sampling import demo_source
+from openpi.training.robomemarena_demo import RoboMemArenaDemoDataset
+
+NUM_ACTIONS = 128
 
 
 def digest(array):
-    return hashlib.sha256(array.numpy().tobytes()).hexdigest()
+    return hashlib.sha256(np.asarray(array).tobytes()).hexdigest()
 
 
-def check_demonstrations(run_dir, modes=MODES, task_order=TASK_ORDER):
+def check_demonstrations(run_dir, modes=None, task_order=None):
     manifest = read_json(run_dir / "demonstrations.json")
-    episodes = sorted(demo["episode_id"] for group in manifest["groups"].values() for demo in group.values())
-    dataset = CustomLeRobotDataset(
-        "physical-intelligence/libero",
-        episodes=episodes,
-        local_files_only=True,
-        delta_timestamps={"actions": [i / 10 for i in range(50)]},
-        num_sample_frames=8,
-        num_sample_actions=128,
-        random_select=False,
-    )
-    available = dataset.task_to_episode.copy()
+    common = manifest.get("common", manifest)
+    if modes is None and "common" in manifest:
+        first_group = next(iter(manifest["groups"].values()))
+        modes = tuple(next(iter(first_group.values()))["sampling"])
+    modes = modes or MODES
+    task_order = task_order or common.get("task_evaluation_order", TASK_ORDER)
+    source = demo_source(common)
+    frame_count = demo_frame_count(common)
+
+    if source == "libero":
+        from openpi.training.custom_dataset import CustomLeRobotDataset  # noqa: PLC0415
+
+        repo_id = "physical-intelligence/libero"
+        episodes = sorted({demo["episode_id"] for group in manifest["groups"].values() for demo in group.values()})
+        root = Path(common["lerobot_home"]) / repo_id if "lerobot_home" in common else None
+        dataset = CustomLeRobotDataset(
+            repo_id,
+            root=root,
+            episodes=episodes,
+            local_files_only=True,
+            delta_timestamps={"actions": [i / 10 for i in range(50)]},
+            num_sample_frames=frame_count,
+            num_sample_actions=NUM_ACTIONS,
+            random_select=False,
+        )
+        available = dataset.task_to_episode.copy()
+    else:
+        dataset = RoboMemArenaDemoDataset(Path(common["robomemarena_root"]), frame_count, NUM_ACTIONS)
+
     checks = {}
     for group in manifest["groups"]:
         reference_numeric_digests = {}
         for mode in modes:
             key = f"{group}/{mode}"
-            dataset.task_to_episode = available.copy()
             protocol = read_json(run_dir / key / "protocol.json")
+            if demo_source(protocol) != source or demo_frame_count(protocol) != frame_count:
+                raise ValueError(f"Demonstration source or frame count differs from the manifest for {key}")
             specs = {int(task): demo for task, demo in protocol["demonstrations"].items()}
+            if source == "libero":
+                dataset.task_to_episode = available.copy()
             dataset.lock_policy_demonstrations(specs)
             checks[key] = {}
             for task in task_order:
                 actual = dataset.load_incontext_demonstration(-1, task)
                 states, actions = actual["dem_prompt_states"], actual["dem_prompt_actions"]
-                if tuple(states.shape) != (128, 8) or tuple(actions.shape) != (128, 7):
+                if tuple(states.shape) != (NUM_ACTIONS, 8) or tuple(actions.shape) != (NUM_ACTIONS, 7):
                     raise ValueError(f"Unexpected state or action shape for {key}, task {task}")
                 numeric_digests = [digest(states), digest(actions)]
                 if reference_numeric_digests.setdefault(task, numeric_digests) != numeric_digests:
@@ -59,7 +86,10 @@ def check_demonstrations(run_dir, modes=MODES, task_order=TASK_ORDER):
 
 
 def main(run_dir):
-    write_json(run_dir / "smoke" / "all-demo-loads.json", check_demonstrations(run_dir))
+    manifest = read_json(run_dir / "demonstrations.json")
+    output = run_dir if "common" in manifest else run_dir / "smoke"
+    output.mkdir(exist_ok=True)
+    write_json(output / "all-demo-loads.json", check_demonstrations(run_dir))
 
 
 if __name__ == "__main__":
