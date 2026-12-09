@@ -137,7 +137,7 @@ def test_ktv_robomemarena_preparation(tmp_path, dataset, count, monkeypatch):
     ktv.prepare(config, run)
     checked = check_demonstrations(run)
     assert len(candidate_requests) == 2
-    assert all(np.array_equal(indices, np.arange(LENGTH)) for indices in candidate_requests)
+    assert all(np.array_equal(indices, np.arange(1, LENGTH - 1)) for indices in candidate_requests)
     for group in ("A", "B"):
         for mode in ("full_uniform", "ktv_dino_kmeans"):
             protocol = json.loads((run / group / mode / "protocol.json").read_text())
@@ -145,6 +145,13 @@ def test_ktv_robomemarena_preparation(tmp_path, dataset, count, monkeypatch):
             indices = spec["frame_indices"]
             assert protocol["demo_frame_count"] == len(indices) == count
             assert indices == sorted(set(indices))
+            assert (indices[0], indices[-1]) == (0, LENGTH - 1)
+            if mode == "ktv_dino_kmeans":
+                sampling = spec["sampling"]
+                assert sampling["fixed_frame_indices"] == [0, LENGTH - 1]
+                assert sampling["candidate_count"] == LENGTH
+                assert sampling["cluster_candidate_count"] == LENGTH - 2
+                assert sampling["cluster_frame_budget"] == count - 2
             assert all(view["frame_indices"] == indices for view in spec["views"].values())
             assert checked[f"{group}/{mode}"][1]["frame_indices"] == indices
         assert (

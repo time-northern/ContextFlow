@@ -61,9 +61,11 @@ checkpoint and rollout options. For RoboMemArena, use
 preflight command. The KTV preparation writes paired `full_uniform` and
 `ktv_dino_kmeans` protocols. LIBERO still includes `half_uniform`.
 
-KTV extracts DINOv2 features from the external view and applies its selected
-indices to both views. The uniform and KTV protocols use the same
-`demo_frame_count`. The default KTV candidate pool covers the full trajectory.
+KTV reserves the first and last trajectory frames within `demo_frame_count`.
+It extracts DINOv2 features from the external view of interior candidates and
+uses K-means to fill the remaining slots. Both views share the selected
+time indices. The uniform and KTV protocols use the same frame budget. The
+default KTV candidate pool covers the full trajectory.
 You can set `ktv.max_candidates` to cap the pool at or above the frame budget,
 and `ktv.dinov2_model` to reuse a local snapshot. Setup and the LIBERO runner
 are described in the [KTV ablation guide](../../examples/libero/LIBERO_README.md#paired-demonstration-frame-ablation).
