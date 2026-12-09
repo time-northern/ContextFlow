@@ -25,9 +25,11 @@ def digest(array):
 def check_demonstrations(run_dir, modes=None, task_order=None):
     manifest = read_json(run_dir / "demonstrations.json")
     common = manifest.get("common", manifest)
-    if modes is None and "common" in manifest:
-        first_group = next(iter(manifest["groups"].values()))
-        modes = tuple(next(iter(first_group.values()))["sampling"])
+    if modes is None:
+        modes = common.get("frame_sampling_modes")
+        if modes is None and "common" in manifest:
+            first_group = next(iter(manifest["groups"].values()))
+            modes = tuple(next(iter(first_group.values()))["sampling"])
     modes = modes or MODES
     task_order = task_order or common.get("task_evaluation_order", TASK_ORDER)
     source = demo_source(common)

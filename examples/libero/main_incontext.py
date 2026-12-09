@@ -117,6 +117,7 @@ def eval_libero(args: Args) -> None:
 
     protocol = None
     paired_rng = False
+    audit_loaded_demo_episode = False
     smoke_replan_limit = 0
     if bool(args.rollout_protocol) != bool(args.rollout_results_path):
         raise ValueError("Paired evaluation requires both a protocol and a rollout results path")
@@ -128,6 +129,9 @@ def eval_libero(args: Args) -> None:
         if rng_mode not in ("paired", "continuous"):
             raise ValueError(f"Unknown model RNG protocol: {rng_mode}")
         paired_rng = rng_mode == "paired"
+        audit_loaded_demo_episode = protocol.get("audit_loaded_demo_episode", False)
+        if audit_loaded_demo_episode and not paired_rng:
+            raise ValueError("Auditing the loaded demonstration requires paired RNG")
         smoke_replan_limit = protocol.get("smoke_first_rollout_replan_limit", 0)
         if smoke_replan_limit and (protocol.get("status") != "smoke only" or smoke_replan_limit < 1):
             raise ValueError("A replan limit is only allowed for a smoke run")
@@ -181,6 +185,7 @@ def eval_libero(args: Args) -> None:
         # Initialize LIBERO environment and task description
         env, task_description = _get_libero_env(task, LIBERO_ENV_RESOLUTION, args.seed)
         global_task_id = task_description2index[task_description]
+        expected_episode_id = protocol["demonstrations"][str(global_task_id)]["episode_id"] if protocol else None
 
         # Start episodes
         task_episodes, task_successes = 0, 0
@@ -200,6 +205,7 @@ def eval_libero(args: Args) -> None:
             done = False
             replay_images = []
             rollout_key = None
+            loaded_episode_id = None
             sample_keys = []
             replans = 0
 
@@ -255,6 +261,10 @@ def eval_libero(args: Args) -> None:
                                 "replan_index": replans,
                             }
                         response = client.infer(element)
+                        if audit_loaded_demo_episode:
+                            loaded_episode_id = response["demo_episode_id"]
+                            if type(loaded_episode_id) is not int or loaded_episode_id != expected_episode_id:
+                                raise ValueError("Policy loaded an episode outside the rollout protocol")
                         action_chunk = response["actions"]
                         replans += 1
                         if paired_rng:
@@ -306,12 +316,14 @@ def eval_libero(args: Args) -> None:
                     "demonstration_group": protocol["demonstration_group"],
                     "sampling_mode": protocol["frame_sampling_mode"],
                     "task_id": global_task_id,
-                    "demo_episode_id": protocol["demonstrations"][str(global_task_id)]["episode_id"],
+                    "demo_episode_id": expected_episode_id,
                     "initial_state_index": episode_idx,
                     "initial_state_sha256": hashlib.sha256(np.asarray(initial_state).tobytes()).hexdigest(),
                     "success": bool(done),
                     "replans": replans,
                 }
+                if audit_loaded_demo_episode:
+                    record["loaded_demo_episode_id"] = loaded_episode_id
                 if paired_rng:
                     record.update(rollout_model_key=rollout_key, replan_model_keys=sample_keys)
                 if protocol["frame_sampling_mode"] == "middle_60_uniform":

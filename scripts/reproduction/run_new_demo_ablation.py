@@ -38,6 +38,13 @@ def validate_records(records, protocol, task_ids, historical=False):
             row["demonstration_group"] != protocol["demonstration_group"]
             or row["sampling_mode"] != protocol["frame_sampling_mode"]
             or row["demo_episode_id"] != protocol["demonstrations"][task_id]["episode_id"]
+            or (
+                protocol.get("audit_loaded_demo_episode")
+                and (
+                    type(row.get("loaded_demo_episode_id")) is not int
+                    or row["loaded_demo_episode_id"] != row["demo_episode_id"]
+                )
+            )
             or type(row["success"]) is not bool
             or (not historical and (type(row["replans"]) is not int or row["replans"] < 1))
         ):
@@ -133,8 +140,7 @@ def evaluate_suite(folder, attempt, protocol, suite, server, port, videos, prefl
                 raise RuntimeError(f"{suite} client exited with status {client.returncode}")
         finally:
             stop(client)
-            if audit is not None:
-                write_json(attempt / f"{suite}-exit-status.json", {"returncode": client.returncode})
+            write_json(attempt / f"{suite}-exit-status.json", {"returncode": client.returncode})
     records = jsonl(journal)
     task_ids = tasks_in_suite(protocol, suite)
     validate_records(records, protocol, task_ids)
@@ -211,8 +217,7 @@ def run_condition(folder, port, videos, preflight, manifest_hash, audit=None, *,
         finally:
             stop(server)
             status["ended_at_utc"] = now()
-            if audit is not None:
-                status["server_returncode"] = server.returncode if server is not None else None
+            status["server_returncode"] = server.returncode if server is not None else None
             write_json(attempt / "status.json", status)
         if continuous and status["status"] == "finished":
             accepted_dir = attempt

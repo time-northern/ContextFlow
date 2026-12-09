@@ -57,7 +57,8 @@ class PolicyIncontext(BasePolicy):
             rollout_key, sample_rng = rollout_model_keys(inputs["task_index"], rollout_rng)
         # TODO: The _input_transform should be consistent with the one
         # used in transform_dataset. The definition of _input_transform is in create_trained_policy_incontext
-        inputs = self._input_transform(inputs) 
+        inputs = self._input_transform(inputs)
+        selected_episode = inputs.get("selected_episode")
         
         # Make a batch and convert to jax.Array.
         inputs = jax.tree.map(lambda x: jnp.asarray(x)[np.newaxis, ...], inputs)
@@ -77,6 +78,8 @@ class PolicyIncontext(BasePolicy):
                 "rollout_key": np.asarray(jax.random.key_data(rollout_key)),
                 "sample_key": np.asarray(jax.random.key_data(sample_rng)),
             }
+            if selected_episode is not None:
+                outputs["demo_episode_id"] = int(np.asarray(selected_episode).item())
         return outputs
 
     @property

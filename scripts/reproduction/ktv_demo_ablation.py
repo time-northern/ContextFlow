@@ -35,6 +35,7 @@ from openpi.training.demo_frame_sampling import ktv_candidate_indices
 from openpi.training.demo_frame_sampling import ktv_kmeans_indices
 
 MODES = ("full_uniform", "half_uniform", "ktv_dino_kmeans")
+RMA_MODES = ("full_uniform", "ktv_dino_kmeans")
 MAX_STEPS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520}
 SELECTION_VIEW = "image"
 DINO_MODEL = "facebook/dinov2-large"
@@ -112,6 +113,7 @@ def load_libero_evaluation_config(config, tasks):
         "task_evaluation_order": [task["task_index"] for task in tasks],
         "suite_order": suite_order,
         "select_protocol_tasks": True,
+        "audit_loaded_demo_episode": True,
         "unseen_only": config["unseen_only"],
         "seed": config["seed"],
         "model_rng_seed": config["model_rng_seed"],
@@ -130,7 +132,16 @@ def load_config(config_path):
     common, groups = load_demo_config(config, required_groups=GROUPS if libero else ())
     if libero:
         common.update(load_libero_evaluation_config(config, common["tasks"]))
-    common["frame_sampling_modes"] = list(MODES if libero else ("full_uniform", "ktv_dino_kmeans"))
+    supported_modes = MODES if libero else RMA_MODES
+    modes = config.get("frame_sampling_modes", list(supported_modes))
+    if (
+        not isinstance(modes, list)
+        or not modes
+        or any(mode not in supported_modes for mode in modes)
+        or len(set(modes)) != len(modes)
+    ):
+        raise ValueError(f"frame_sampling_modes must be a nonempty list of distinct modes from {supported_modes}")
+    common["frame_sampling_modes"] = modes
 
     count = demo_frame_count(common)
     ktv = {"dinov2_model": DINO_MODEL, "batch_size": 32, "max_candidates": None, **config.get("ktv", {})}
