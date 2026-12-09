@@ -131,22 +131,20 @@ class RepackTransform(DataTransformFn):
 
 @dataclasses.dataclass(frozen=True)
 class InjectDemoFromCustomDataset(DataTransformFn):
-    """Populates in-context demonstration fields by calling a CustomLeRobotDataset directly.
-
-    The demonstrations are read from the same dataset implementation used by training.
+    """Populates in-context demonstration fields from the configured dataset.
 
     On call, reads ``task_index`` from the data dict and delegates to
-    ``CustomLeRobotDataset.load_incontext_demonstration`` to populate:
-        - ``dem_prompt_images`` (dict {"image", "wrist_image"} of torch tensors)
-        - ``dem_prompt_states`` (torch tensor)
-        - ``dem_prompt_actions`` (torch tensor)
+    ``load_incontext_demonstration`` to populate:
+        - ``dem_prompt_images`` (dict {"image", "wrist_image"} of RGB arrays)
+        - ``dem_prompt_states`` (array of sampled states)
+        - ``dem_prompt_actions`` (array of sampled actions)
         - ``selected_episode`` (np.ndarray[int32])
 
     For ``split == "test"``, demos are cached per ``task_index`` so all frames of a rollout
     see the same demonstration.
     """
 
-    dataset: Any  # CustomLeRobotDataset; typed as Any to avoid a hard import cycle.
+    dataset: Any  # Supports load_incontext_demonstration and random_select.
 
     def __post_init__(self):
         object.__setattr__(

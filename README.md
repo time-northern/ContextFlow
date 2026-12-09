@@ -72,6 +72,8 @@ Follow the [LIBERO guide](examples/libero/LIBERO_README.md) to set up the simula
 
 The policy server and simulator can run on separate machines; set `--host` on the evaluation client to the server address. To test the server with random observations, see the [simple client](examples/simple_client/README.md).
 
+See the [demonstration source guide](scripts/reproduction/DEMONSTRATIONS.md) for local LIBERO and RoboMemArena demonstrations and 8- or 16-frame protocols.
+
 ## Real-World Dataset
 
 The real-world ALOHA dataset is available on Hugging Face: [vo2yager/aloha_incontext](https://huggingface.co/datasets/vo2yager/aloha_incontext). Visit the dataset page to browse and download the data.

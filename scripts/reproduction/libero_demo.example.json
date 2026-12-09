@@ -1,0 +1,8 @@
+{
+  "demo_source": "libero",
+  "demo_frame_count": 8,
+  "lerobot_home": "datasets",
+  "tasks": [
+    {"suite": "libero_spatial", "task_index": 36, "A": 1285, "B": 1307}
+  ]
+}
