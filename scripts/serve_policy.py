@@ -5,6 +5,7 @@ import logging
 import os
 import pathlib
 import socket
+from typing import Literal
 
 # Allocate GPU memory on demand instead of JAX's default 75% (or the 90% the eval scripts
 # request via XLA_PYTHON_CLIENT_MEM_FRACTION) up-front preallocation, so a policy server only
@@ -49,6 +50,14 @@ class Checkpoint:
     local_files_only: bool = False
     # Optional evaluation protocol containing locked demonstration episodes and image frames.
     demo_protocol: pathlib.Path | None = None
+    # Optional bank built from demo_protocol by scripts/reproduction/victr_retrieval.py.
+    victr_bank: pathlib.Path | None = None
+    victr_metric: Literal["vision", "vision-value"] | None = None
+    victr_device: str = "cpu"
+    victr_dino_snapshot: pathlib.Path | None = None
+    victr_vfe_port: int | None = None
+    victr_vfe_task_map: pathlib.Path | None = None
+    victr_value_weight: float = 1.0
 
 
 @dataclasses.dataclass
@@ -140,12 +149,44 @@ def create_policy_from_checkpoint(
         train_config = dataclasses.replace(train_config, data=data)
         logging.info("Locked demonstration protocol: %s", checkpoint.demo_protocol.resolve())
 
+    demo_retriever = None
+    if checkpoint.victr_bank is not None:
+        if checkpoint.demo_protocol is None:
+            raise ValueError("VICTR retrieval needs --policy.demo-protocol")
+        from openpi.policies import victr_retrieval as victr  # noqa: PLC0415
+
+        metric = checkpoint.victr_metric or "vision"
+        progress = None
+        if metric == "vision-value":
+            if source != "libero" or checkpoint.victr_vfe_port is None or checkpoint.victr_vfe_task_map is None:
+                raise ValueError("Vision+value requires a LIBERO protocol and the local IC-VFE port and task map")
+            progress = victr.LiberoProgressClient(
+                checkpoint.victr_vfe_port,
+                json.loads(checkpoint.victr_vfe_task_map.read_text()),
+                set(protocol["demonstrations"]),
+            )
+        encoder = victr.DinoEncoder(checkpoint.victr_device, checkpoint.victr_dino_snapshot)
+        demo_retriever = victr.VictrRetriever(
+            checkpoint.victr_bank,
+            checkpoint.demo_protocol,
+            encoder,
+            train_config.data.sample_actions,
+            progress=progress,
+            value_weight=checkpoint.victr_value_weight,
+        )
+        train_config = dataclasses.replace(
+            train_config, policy_metadata={**(train_config.policy_metadata or {}), "victr_metric": metric}
+        )
+    elif checkpoint.victr_metric is not None:
+        raise ValueError("Setting a VICTR metric requires --policy.victr-bank")
+
     if use_incontext:
         return _policy_config.create_trained_policy_incontext(
             train_config,
             checkpoint.dir,
             default_prompt=default_prompt,
             inference_dtype=checkpoint.inference_dtype,
+            demo_retriever=demo_retriever,
         )
 
     return _policy_config.create_trained_policy(

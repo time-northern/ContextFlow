@@ -77,6 +77,7 @@ def create_trained_policy_incontext(
     default_prompt: str | None = None,
     norm_stats: dict[str, transforms.NormStats] | None = None,
     inference_dtype: str | None = None,
+    demo_retriever: transforms.DataTransformFn | None = None,
 ) -> _policy.Policy:
     """Create a policy from a trained checkpoint.
 
@@ -111,7 +112,12 @@ def create_trained_policy_incontext(
 
     logging.info(f"Loading model with dtype: {dtype}...")
     model = train_config.model.load(_model.restore_params(checkpoint_dir / "params", dtype=dtype))
-    data_config = train_config.data.create_policy(train_config.assets_dirs, train_config.model)
+    if demo_retriever is None:
+        data_config = train_config.data.create_policy(train_config.assets_dirs, train_config.model)
+    else:
+        data_config = train_config.data.create_policy(
+            train_config.assets_dirs, train_config.model, demo_retriever=demo_retriever
+        )
     if norm_stats is None:
         # We are loading the norm stats from the checkpoint instead of the config assets dir to make sure
         # that the policy is using the same normalization stats as the original training process.

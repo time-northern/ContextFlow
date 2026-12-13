@@ -109,3 +109,50 @@ def test_frame_budget_default_and_invalid_values():
     for count in (4, 32, True, "16"):
         with pytest.raises(ValueError, match="demo_frame_count"):
             demo_frame_count({"demo_frame_count": count})
+
+
+@pytest.mark.parametrize("frame_count", [8, 16])
+def test_victr_robomemarena_bank_and_live_queries(tmp_path, dataset, frame_count):
+    from victr_retrieval import build  # noqa: PLC0415
+
+    from openpi.policies.victr_retrieval import VictrRetriever  # noqa: PLC0415
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({**dataset, "demo_frame_count": frame_count}))
+    prepare(config, tmp_path / "locked")
+    protocol = tmp_path / "locked/A/full_uniform/protocol.json"
+    bank = tmp_path / "bank"
+
+    def encode(images):
+        keys = np.zeros((len(images), 768), dtype=np.float32)
+        keys[:, 0] = images[:, 0, 0, 0]
+        return keys
+
+    def query(pixel):
+        return {"observation/image": np.full((4, 5, 3), pixel, dtype=np.uint8), "task_index": 1}
+
+    build(protocol, bank, encode, chunk_frames=20, stride=5, batch_size=2)
+    retriever = VictrRetriever(bank, protocol, encode, 128)
+    _, early = retriever.retrieve(query(0))
+    demo, late = retriever.retrieve(query(20))
+    assert early["start"] == 0
+    assert late["start"] == 20
+    assert late["pool_size"] == 5
+    assert len(late["frame_indices"]) == frame_count
+    np.testing.assert_array_equal(demo["dem_prompt_images"]["image"][:, 0, 0, 0], late["frame_indices"])
+    np.testing.assert_array_equal(
+        demo["dem_prompt_images"]["wrist_image"][:, 0, 0, 0], np.array(late["frame_indices"]) + 80
+    )
+    assert demo["dem_prompt_states"].shape == (128, 8)
+    assert demo["dem_prompt_actions"].shape == (128, 7)
+    assert demo["dem_prompt_states"][0, 0] == 20
+    assert demo["dem_prompt_actions"][-1, 0] == 139
+
+    value_retriever = VictrRetriever(bank, protocol, encode, 128, progress=lambda _data, _task: 20 / 39, value_weight=3)
+    _, fused = value_retriever.retrieve(query(0))
+    assert fused["start"] == late["start"]
+    assert fused["query_progress"] == 20 / 39
+
+    another_protocol = tmp_path / "locked/B/full_uniform/protocol.json"
+    with pytest.raises(ValueError, match="was not built for this demonstration protocol"):
+        VictrRetriever(bank, another_protocol, encode, 128)

@@ -64,12 +64,16 @@ class RoboMemArenaTrajectory:
     def read_view(self, view: str, indices) -> np.ndarray:
         return self.views[view][indices]
 
-    def sample_states_actions(self, count: int) -> tuple[np.ndarray, np.ndarray]:
-        indices = uniform_frame_indices(self.length, min(self.length, count))
+    def read_states_actions(self, indices) -> tuple[np.ndarray, np.ndarray]:
         states = np.concatenate((self.ee_states[indices], self.gripper_states[indices]), axis=1).astype(np.float32)
         actions = self.actions[indices].astype(np.float32)
         if not np.isfinite(states).all() or not np.isfinite(actions).all():
             raise ValueError("RoboMemArena demonstration contains non-finite sampled states or actions")
+        return states, actions
+
+    def sample_states_actions(self, count: int) -> tuple[np.ndarray, np.ndarray]:
+        indices = uniform_frame_indices(self.length, min(self.length, count))
+        states, actions = self.read_states_actions(indices)
         if self.length < count:
             padding = ((0, count - self.length), (0, 0))
             states, actions = np.pad(states, padding, mode="edge"), np.pad(actions, padding, mode="edge")

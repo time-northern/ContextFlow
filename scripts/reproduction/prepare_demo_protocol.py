@@ -78,6 +78,7 @@ class LiberoTrajectory:
     def __init__(self, path: Path, task_id: int, episode_id: int):
         import pyarrow.parquet as pq  # noqa: PLC0415
 
+        self.path = path
         self.table = pq.read_table(path, columns=["frame_index", "episode_index", "task_index", *CAMERA_KEYS])
         self.length = len(self.table)
         if (
@@ -92,6 +93,12 @@ class LiberoTrajectory:
 
         values = self.table[view].take(indices).to_pylist()
         return np.stack([np.asarray(decode(value), dtype=np.uint8) for value in values])
+
+    def read_states_actions(self, indices) -> tuple[np.ndarray, np.ndarray]:
+        import pyarrow.parquet as pq  # noqa: PLC0415
+
+        table = pq.read_table(self.path, columns=["state", "actions"]).take(indices)
+        return tuple(np.asarray(table[key].to_pylist(), dtype=np.float32) for key in ("state", "actions"))
 
 
 @contextmanager

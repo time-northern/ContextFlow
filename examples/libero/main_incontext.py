@@ -150,6 +150,12 @@ def eval_libero(args: Args) -> None:
                 for task in protocol["tasks"]
             )
         ]
+        if protocol.get("select_protocol_tasks"):
+            suite_task_ids = dict(zip(actual_order, task_ids))
+            if not expected_order or any(task_id not in suite_task_ids for task_id in expected_order):
+                raise ValueError("Locked protocol tasks are unavailable in the selected LIBERO suite or split")
+            task_ids = [suite_task_ids[task_id] for task_id in expected_order]
+            actual_order = [task_description2index[task_suite.get_task(task_id).language] for task_id in task_ids]
         if actual_order != expected_order or max_steps != protocol["max_steps"][args.task_suite_name]:
             raise ValueError("LIBERO task order or step limit differs from the locked protocol")
         # Each client attempt gets its own journal.
@@ -157,6 +163,7 @@ def eval_libero(args: Args) -> None:
             pass
 
     client = _websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
+    victr_metric = client.get_server_metadata().get("victr_metric")
 
     # Start evaluation
     # Track per-task episode & success counts
@@ -212,13 +219,13 @@ def eval_libero(args: Args) -> None:
 
                     # Get preprocessed image
                     # IMPORTANT: rotate 180 degrees to match train preprocessing
-                    img = np.ascontiguousarray(obs["agentview_image"][::-1, ::-1])
-                    wrist_img = np.ascontiguousarray(obs["robot0_eye_in_hand_image"][::-1, ::-1])
+                    raw_image = np.ascontiguousarray(obs["agentview_image"][::-1, ::-1])
+                    raw_wrist = np.ascontiguousarray(obs["robot0_eye_in_hand_image"][::-1, ::-1])
                     img = image_tools.convert_to_uint8(
-                        image_tools.resize_with_pad(img, args.resize_size, args.resize_size)
+                        image_tools.resize_with_pad(raw_image, args.resize_size, args.resize_size)
                     )
                     wrist_img = image_tools.convert_to_uint8(
-                        image_tools.resize_with_pad(wrist_img, args.resize_size, args.resize_size)
+                        image_tools.resize_with_pad(raw_wrist, args.resize_size, args.resize_size)
                     )
 
                     # Save preprocessed image for replay video
@@ -241,6 +248,16 @@ def eval_libero(args: Args) -> None:
                             "task_index": global_task_id,
                             "split": "test",
                         }
+                        if victr_metric:
+                            element["victr_query_image"] = raw_image
+                        if victr_metric == "vision-value":
+                            element.update(
+                                vfe_query_top_image=raw_image,
+                                vfe_query_wrist_image=raw_wrist,
+                                vfe_query_proprio=np.concatenate(
+                                    (obs["robot0_joint_pos"], obs["robot0_gripper_qpos"])
+                                ).astype(np.float32),
+                            )
                         # Query model to get action
                         if paired_rng:
                             element["rollout_rng"] = {
@@ -308,6 +325,8 @@ def eval_libero(args: Args) -> None:
                 }
                 if paired_rng:
                     record.update(rollout_model_key=rollout_key, replan_model_keys=sample_keys)
+                if victr_metric:
+                    record["victr_metric"] = victr_metric
                 if protocol["frame_sampling_mode"] == "middle_60_uniform":
                     record["video"] = str(pathlib.Path(args.video_out_path) / f"rollout_{task_segment}_ep{episode_idx:03d}_{suffix}.mp4")
                 with pathlib.Path(args.rollout_results_path).open("a") as journal:
