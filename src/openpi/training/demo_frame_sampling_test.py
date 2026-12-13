@@ -14,23 +14,24 @@ def test_uniform_indices_match_contextflow_and_first_half():
         uniform_frame_indices(15, 8, first_half=True)
 
 
-def test_ktv_reserves_endpoints_and_uses_interior_cluster_members(monkeypatch):
+def test_ktv_selects_cluster_representatives_without_reserving_endpoints(monkeypatch):
     cluster = pytest.importorskip("sklearn.cluster")
 
     class Clusters:
         def __init__(self, **settings):
-            assert settings == {"n_clusters": 2, "random_state": 0, "init": "k-means++", "n_init": 10}
+            assert settings == {"n_clusters": 4, "random_state": 0, "init": "k-means++", "n_init": 10}
 
-        def fit(self, _features):
-            self.labels_ = np.array([0, 1, 0, 1])
-            self.cluster_centers_ = np.array([[0.0], [0.0]])
+        def fit(self, features):
+            assert len(features) == 6
+            self.labels_ = np.array([0, 0, 1, 2, 3, 3])
+            self.cluster_centers_ = np.array([[0.0], [1.0], [3.0], [4.0]])
             return self
 
     monkeypatch.setattr(cluster, "KMeans", Clusters)
     candidates = np.array([0, 3, 5, 11, 17, 22])
-    features = np.array([[0.0], [1.0], [0.0], [2.0]])
+    features = np.array([[0.5], [0.0], [1.0], [3.0], [4.0], [4.5]])
     indices, supplements = ktv_kmeans_indices(features, candidates, 4)
-    assert indices == [0, 3, 5, 22]
+    assert indices == [3, 5, 11, 17]
     assert supplements == []
 
 
@@ -41,7 +42,7 @@ def test_ktv_degenerate_features_are_filled_deterministically():
     assert len(candidates) == 16
     assert candidates[-1] == 30
     with pytest.warns(exceptions.ConvergenceWarning):
-        indices, supplements = ktv_kmeans_indices(np.zeros((len(candidates) - 2, 3)), candidates, 8)
+        indices, supplements = ktv_kmeans_indices(np.zeros((len(candidates), 3)), candidates, 8)
 
-    assert indices == [0, 2, 8, 12, 16, 22, 26, 30]
-    assert supplements == [16, 8, 22, 12, 26]
+    assert indices == candidates[:8].tolist()
+    assert supplements == candidates[1:8].tolist()

@@ -39,7 +39,7 @@ MAX_STEPS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "l
 SELECTION_VIEW = "image"
 DINO_MODEL = "facebook/dinov2-large"
 DINO_REVISION = "47b73eefe95e8d44ec3623f8890bd894b6ea2d6c"
-SUPPLEMENT_RULE = "largest minimum temporal distance to selected frames, including endpoints; earliest interior tie"
+SUPPLEMENT_RULE = "nearest unused candidate in DINOv2 feature space to each empty cluster centroid; earliest frame tie"
 logger = logging.getLogger(__name__)
 
 
@@ -153,8 +153,7 @@ def select_ktv_frames(trajectory, count, ktv, encode):
     length = trajectory.length
     candidates = ktv_candidate_indices(length, count, ktv["max_candidates"])
     start = perf_counter()
-    interior = candidates[1:-1]
-    features = encode(lambda indices: trajectory.read_view(SELECTION_VIEW, indices), interior)
+    features = encode(lambda indices: trajectory.read_view(SELECTION_VIEW, indices), candidates)
     encoded_at = perf_counter()
     indices, supplements = ktv_kmeans_indices(features, candidates, count)
     return {
@@ -163,9 +162,8 @@ def select_ktv_frames(trajectory, count, ktv, encode):
             "method": "ktv_dino_kmeans",
             "camera": SELECTION_VIEW,
             "candidate_count": len(candidates),
-            "fixed_frame_indices": [int(candidates[0]), int(candidates[-1])],
-            "cluster_candidate_count": len(interior),
-            "cluster_frame_budget": count - 2,
+            "cluster_candidate_count": len(candidates),
+            "cluster_frame_budget": count,
             "candidate_pool": "uniform_capped" if len(candidates) < length else "full",
             "max_candidates": ktv["max_candidates"],
             "feature_extraction_seconds": encoded_at - start,
