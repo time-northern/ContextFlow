@@ -72,7 +72,7 @@ Follow the [LIBERO guide](examples/libero/LIBERO_README.md) to set up the simula
 
 The policy server and simulator can run on separate machines; set `--host` on the evaluation client to the server address. To test the server with random observations, see the [simple client](examples/simple_client/README.md).
 
-See the [demonstration source guide](scripts/reproduction/DEMONSTRATIONS.md) for local LIBERO and RoboMemArena demonstrations and 8- or 16-frame protocols.
+See the [demonstration source guide](scripts/reproduction/DEMONSTRATIONS.md) for local LIBERO demonstrations and 8- or 16-frame protocols.
 
 ## Real-World Dataset
 

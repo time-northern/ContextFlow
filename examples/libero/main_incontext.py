@@ -13,6 +13,7 @@ import numpy as np
 from openpi_client import image_tools
 from openpi_client import websocket_client_policy as _websocket_client_policy
 from openpi.training.config_libero import LIBERO_UNSEEN_TASKS
+from openpi.training.demo_frame_sampling import demo_source
 import tqdm
 import tyro
 import json
@@ -123,8 +124,7 @@ def eval_libero(args: Args) -> None:
         raise ValueError("Paired evaluation requires both a protocol and a rollout results path")
     if args.rollout_protocol:
         protocol = json.loads(pathlib.Path(args.rollout_protocol).read_text())
-        if protocol.get("demo_source", "libero") == "robomemarena":
-            raise ValueError("For RoboMemArena tasks, use the RoboMemArena evaluation benchmark with a policy adapter")
+        demo_source(protocol)
         rng_mode = protocol.get("model_rng_mode", "paired")
         if rng_mode not in ("paired", "continuous"):
             raise ValueError(f"Unknown model RNG protocol: {rng_mode}")

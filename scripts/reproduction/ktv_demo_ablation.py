@@ -35,7 +35,6 @@ from openpi.training.demo_frame_sampling import ktv_candidate_indices
 from openpi.training.demo_frame_sampling import ktv_kmeans_indices
 
 MODES = ("full_uniform", "half_uniform", "ktv_dino_kmeans")
-RMA_MODES = ("full_uniform", "ktv_dino_kmeans")
 MAX_STEPS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520}
 SELECTION_VIEW = "image"
 DINO_MODEL = "facebook/dinov2-large"
@@ -128,19 +127,16 @@ def load_libero_evaluation_config(config, tasks):
 
 def load_config(config_path):
     config = read_json(config_path)
-    libero = demo_source(config) == "libero"
-    common, groups = load_demo_config(config, required_groups=GROUPS if libero else ())
-    if libero:
-        common.update(load_libero_evaluation_config(config, common["tasks"]))
-    supported_modes = MODES if libero else RMA_MODES
-    modes = config.get("frame_sampling_modes", list(supported_modes))
+    common, groups = load_demo_config(config, required_groups=GROUPS)
+    common.update(load_libero_evaluation_config(config, common["tasks"]))
+    modes = config.get("frame_sampling_modes", list(MODES))
     if (
         not isinstance(modes, list)
         or not modes
-        or any(mode not in supported_modes for mode in modes)
+        or any(mode not in MODES for mode in modes)
         or len(set(modes)) != len(modes)
     ):
-        raise ValueError(f"frame_sampling_modes must be a nonempty list of distinct modes from {supported_modes}")
+        raise ValueError(f"frame_sampling_modes must be a nonempty list of distinct modes from {MODES}")
     common["frame_sampling_modes"] = modes
 
     count = demo_frame_count(common)
@@ -260,8 +256,7 @@ def run(run_dir, port, *, dry_run):
     manifest = read_json(manifest_path)
     common = manifest["common"]
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    if demo_source(common) == "robomemarena":
-        raise ValueError("For RoboMemArena tasks, preflight the protocols and use the RoboMemArena evaluation benchmark")
+    demo_source(common)
     modes = common.get("frame_sampling_modes", MODES)
     protocols = list(condition_protocols(manifest, digest, modes))
     videos = run_dir / "videos"

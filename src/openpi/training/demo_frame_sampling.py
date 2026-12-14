@@ -16,10 +16,8 @@ def demo_frame_count(config: dict) -> int:
 
 def demo_source(config: dict) -> str:
     source = config.get("demo_source", "libero")
-    if source not in ("libero", "robomemarena"):
-        raise ValueError("demo_source must be libero or robomemarena")
-    if source == "robomemarena" and not config.get("robomemarena_root"):
-        raise ValueError("Set robomemarena_root to the local RoboMemArena dataset root")
+    if source != "libero":
+        raise ValueError("demo_source must be libero")
     return source
 
 
