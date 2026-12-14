@@ -59,44 +59,47 @@ def sampled_view_metadata(images: dict[str, np.ndarray], indices: list[int]) -> 
 
 
 def ktv_candidate_indices(length: int, count: int, max_candidates: int | None) -> np.ndarray:
-    if count < 2 or length < count or (max_candidates is not None and max_candidates < count):
-        raise ValueError(f"KTV needs a budget of at least two frames and at least {count} candidates")
+    if count < 1 or length < count or (max_candidates is not None and max_candidates < count):
+        raise ValueError(f"KTV needs a positive frame budget and at least {count} candidates")
     if max_candidates is None or length <= max_candidates:
         return np.arange(length)
     return uniform_frame_indices(length, max_candidates)
 
 
 def ktv_kmeans_indices(features: np.ndarray, candidates: np.ndarray, count: int) -> tuple[list[int], list[int]]:
-    """Keep the trajectory endpoints and cluster the interior candidates for the remaining slots."""
-    if candidates.ndim != 1 or len(candidates) < 2 or candidates[0] != 0 or np.any(np.diff(candidates) <= 0):
-        raise ValueError("KTV candidate indices must start at zero and be strictly increasing")
-    interior = candidates[1:-1]
-    if features.ndim != 2 or len(features) != len(interior) or not 2 <= count <= len(candidates):
-        raise ValueError("KTV requires one feature per interior candidate and enough candidates for the frame budget")
+    """Select a distinct frame for each K-means centroid from the candidate pool."""
+    if (
+        candidates.ndim != 1
+        or features.ndim != 2
+        or len(features) != len(candidates)
+        or not 1 <= count <= len(candidates)
+    ):
+        raise ValueError("KTV requires one feature per candidate and enough candidates for the frame budget")
+    if candidates[0] < 0 or np.any(np.diff(candidates) <= 0):
+        raise ValueError("KTV candidate indices must be nonnegative and strictly increasing")
     if not np.isfinite(features).all():
         raise ValueError("KTV received non-finite DINOv2 features")
-
-    selected = [int(candidates[0]), int(candidates[-1])]
-    if count == 2:
-        return selected, []
 
     from sklearn.cluster import KMeans  # noqa: PLC0415
     from threadpoolctl import threadpool_limits  # noqa: PLC0415
 
-    # KTV cluster_keyframe_and_order.py uses these fit settings. Interior indices are
-    # ascending, so argmin resolves distance ties to the earliest frame in a cluster.
+    # KTV cluster_keyframe_and_order.py uses these fit settings. Candidate indices
+    # are ascending, so argmin resolves distance ties to the earliest frame.
     with threadpool_limits(limits=1):
-        fitted = KMeans(n_clusters=count - 2, random_state=0, init="k-means++", n_init=10).fit(features)
-    for label in np.unique(fitted.labels_):
+        fitted = KMeans(n_clusters=count, random_state=0, init="k-means++", n_init=10).fit(features)
+
+    occupied = np.unique(fitted.labels_)
+    selected = []
+    for label in occupied:
         members = np.flatnonzero(fitted.labels_ == label)
         distances = np.linalg.norm(features[members] - fitted.cluster_centers_[label], axis=1)
-        selected.append(int(interior[members[distances.argmin()]]))
+        selected.append(int(members[distances.argmin()]))
 
     supplemented = []
-    while len(selected) < count:
-        remaining = np.setdiff1d(interior, selected)
-        nearest = np.abs(remaining[:, None] - np.asarray(selected)).min(axis=1)
-        frame = int(remaining[nearest.argmax()])
-        selected.append(frame)
-        supplemented.append(frame)
-    return sorted(selected), supplemented
+    for label in np.setdiff1d(np.arange(count), occupied):
+        remaining = np.setdiff1d(np.arange(len(candidates)), selected)
+        distances = np.linalg.norm(features[remaining] - fitted.cluster_centers_[label], axis=1)
+        row = int(remaining[distances.argmin()])
+        selected.append(row)
+        supplemented.append(int(candidates[row]))
+    return sorted(candidates[selected].tolist()), supplemented
