@@ -20,8 +20,9 @@ LIBERO_MAX_STEPS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 
 
 def lock_libero_rollout(protocol: Path, output: Path, trials: int, seed: int, model_seed: int) -> None:
     locked = json.loads(protocol.read_text())
-    if demo_source(locked) != "libero" or not 1 <= trials <= 50:
-        raise ValueError("A LIBERO rollout requires a LIBERO protocol and 1 to 50 trials per task")
+    demo_source(locked)
+    if not 1 <= trials <= 50:
+        raise ValueError("A LIBERO rollout requires 1 to 50 trials per task")
     if any(not 0 <= value < 2**32 for value in (seed, model_seed)):
         raise ValueError("Rollout seeds must be unsigned 32-bit integers")
     tasks = locked["tasks"]
@@ -75,8 +76,7 @@ def build(protocol: Path, output: Path, encode, *, chunk_frames: int, stride: in
         for task, spec in locked["demonstrations"].items():
             validate_locked_frames(spec, count, victr.VIEWS)
             episode = spec["episode_id"]
-            identity = episode if source == "libero" else {"seed": episode, "demo_id": spec["demo_id"]}
-            with open_demo(locked, int(task), identity) as (trajectory, source_file, actual_identity):
+            with open_demo(locked, int(task), episode) as (trajectory, source_file, actual_identity):
                 if (
                     trajectory.length != spec["total_frames"]
                     or any(spec[key] != value for key, value in actual_identity.items())

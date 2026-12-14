@@ -13,7 +13,6 @@ from prepare_new_demo_ablation import write_json
 
 from openpi.training.demo_frame_sampling import demo_frame_count
 from openpi.training.demo_frame_sampling import demo_source
-from openpi.training.robomemarena_demo import RoboMemArenaDemoDataset
 
 NUM_ACTIONS = 128
 
@@ -30,25 +29,22 @@ def check_demonstrations(run_dir, modes=None, task_order=None):
     source = demo_source(common)
     frame_count = demo_frame_count(common)
 
-    if source == "libero":
-        from openpi.training.custom_dataset import CustomLeRobotDataset  # noqa: PLC0415
+    from openpi.training.custom_dataset import CustomLeRobotDataset  # noqa: PLC0415
 
-        repo_id = "physical-intelligence/libero"
-        episodes = sorted({demo["episode_id"] for group in manifest["groups"].values() for demo in group.values()})
-        root = Path(common["lerobot_home"]) / repo_id if "lerobot_home" in common else None
-        dataset = CustomLeRobotDataset(
-            repo_id,
-            root=root,
-            episodes=episodes,
-            local_files_only=True,
-            delta_timestamps={"actions": [i / 10 for i in range(50)]},
-            num_sample_frames=frame_count,
-            num_sample_actions=NUM_ACTIONS,
-            random_select=False,
-        )
-        available = dataset.task_to_episode.copy()
-    else:
-        dataset = RoboMemArenaDemoDataset(Path(common["robomemarena_root"]), frame_count, NUM_ACTIONS)
+    repo_id = "physical-intelligence/libero"
+    episodes = sorted({demo["episode_id"] for group in manifest["groups"].values() for demo in group.values()})
+    root = Path(common["lerobot_home"]) / repo_id if "lerobot_home" in common else None
+    dataset = CustomLeRobotDataset(
+        repo_id,
+        root=root,
+        episodes=episodes,
+        local_files_only=True,
+        delta_timestamps={"actions": [i / 10 for i in range(50)]},
+        num_sample_frames=frame_count,
+        num_sample_actions=NUM_ACTIONS,
+        random_select=False,
+    )
+    available = dataset.task_to_episode.copy()
 
     checks = {}
     for group in manifest["groups"]:
@@ -59,8 +55,7 @@ def check_demonstrations(run_dir, modes=None, task_order=None):
             if demo_source(protocol) != source or demo_frame_count(protocol) != frame_count:
                 raise ValueError(f"Demonstration source or frame count differs from the manifest for {key}")
             specs = {int(task): demo for task, demo in protocol["demonstrations"].items()}
-            if source == "libero":
-                dataset.task_to_episode = available.copy()
+            dataset.task_to_episode = available.copy()
             dataset.lock_policy_demonstrations(specs)
             checks[key] = {}
             for task in task_order:

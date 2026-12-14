@@ -137,13 +137,12 @@ def create_policy_from_checkpoint(
             raise ValueError("Locked demonstrations require the ContextFlow in-context loader")
         protocol = json.loads(checkpoint.demo_protocol.read_text())
         specs = {int(task_id): demo for task_id, demo in protocol["demonstrations"].items()}
-        source = demo_source(protocol)
+        demo_source(protocol)
         count = demo_frame_count(protocol)
         data = dataclasses.replace(
             train_config.data,
             sample_frames=count,
             policy_demo_specs=specs,
-            policy_robomemarena_root=pathlib.Path(protocol["robomemarena_root"]) if source == "robomemarena" else None,
             policy_lerobot_home=pathlib.Path(protocol["lerobot_home"]) if "lerobot_home" in protocol else None,
         )
         train_config = dataclasses.replace(train_config, data=data)

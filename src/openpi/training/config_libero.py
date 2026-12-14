@@ -92,7 +92,6 @@ def build(api) -> list[api.TrainConfig]:
         policy_local_files_only: bool = False
         policy_demo_specs: dict[int, dict] | None = None
         policy_lerobot_home: pathlib.Path | None = None
-        policy_robomemarena_root: pathlib.Path | None = None
         random_select: bool = True  # If True, randomly select demo episodes; if False, use deterministic selection
         norm_stats_aliases: dict[str, str] | None = dataclasses.field(
             default_factory=lambda: {
@@ -185,16 +184,6 @@ def build(api) -> list[api.TrainConfig]:
 
             if demo_retriever is not None:
                 demo_transform = demo_retriever
-            elif self.policy_robomemarena_root is not None:
-                from openpi.training.robomemarena_demo import RoboMemArenaDemoDataset  # noqa: PLC0415
-
-                if not self.policy_demo_specs:
-                    raise ValueError("RoboMemArena requires a locked demonstration protocol")
-                demo_dataset = RoboMemArenaDemoDataset(
-                    self.policy_robomemarena_root, self.sample_frames, self.sample_actions
-                )
-                demo_dataset.lock_policy_demonstrations(self.policy_demo_specs)
-                demo_transform = api._transforms.InjectDemoFromCustomDataset(dataset=demo_dataset)
             else:
                 from lerobot.common.datasets import lerobot_dataset as lerobot_dataset_mod  # noqa: PLC0415
 

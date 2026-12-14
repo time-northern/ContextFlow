@@ -131,7 +131,7 @@ class RepackTransform(DataTransformFn):
 
 @dataclasses.dataclass(frozen=True)
 class InjectDemoFromCustomDataset(DataTransformFn):
-    """Populates in-context demonstration fields from the configured dataset.
+    """Populates in-context demonstration fields from the LIBERO LeRobot dataset.
 
     On call, reads ``task_index`` from the data dict and delegates to
     ``load_incontext_demonstration`` to populate:
@@ -144,7 +144,7 @@ class InjectDemoFromCustomDataset(DataTransformFn):
     see the same demonstration.
     """
 
-    dataset: Any  # Supports load_incontext_demonstration and random_select.
+    dataset: Any  # CustomLeRobotDataset, typed as Any to avoid an import cycle.
 
     def __post_init__(self):
         object.__setattr__(

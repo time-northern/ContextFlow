@@ -17,6 +17,7 @@ import struct
 import numpy as np
 
 from openpi.training.demo_frame_sampling import demo_frame_count
+from openpi.training.demo_frame_sampling import demo_source
 
 DINO_MODEL = "facebook/dinov2-base"
 DINO_REVISION = "f9e44c814b77203eaa57a6bdbbd535f21ede1415"
@@ -141,7 +142,9 @@ class VictrRetriever:
             raise ValueError("The retrieval bank was not built for this demonstration protocol")
         if self.manifest["encoder"] != {"model": DINO_MODEL, "revision": DINO_REVISION}:
             raise ValueError("The bank uses a different DINOv2 encoder")
-        self.frame_count = demo_frame_count(json.loads(protocol.read_text()))
+        locked = json.loads(protocol.read_text())
+        demo_source(locked)
+        self.frame_count = demo_frame_count(locked)
         self.encode = encode
         self.action_count = action_count
         self.progress = progress
@@ -184,7 +187,6 @@ class VictrRetriever:
         audit = {
             "task_id": int(task),
             "episode_id": episode["episode_id"],
-            "demo_id": episode.get("demo_id"),
             "start": start,
             "end_exclusive": end,
             "frame_indices": image_indices.tolist(),
