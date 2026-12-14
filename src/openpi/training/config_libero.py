@@ -92,7 +92,6 @@ def build(api) -> list[api.TrainConfig]:
         policy_local_files_only: bool = False
         policy_demo_specs: dict[int, dict] | None = None
         policy_lerobot_home: pathlib.Path | None = None
-        policy_robomemarena_root: pathlib.Path | None = None
         random_select: bool = True  # If True, randomly select demo episodes; if False, use deterministic selection
         norm_stats_aliases: dict[str, str] | None = dataclasses.field(
             default_factory=lambda: {
@@ -183,54 +182,44 @@ def build(api) -> list[api.TrainConfig]:
             if self.policy_local_files_only:
                 base_config = dataclasses.replace(base_config, local_files_only=True)
 
-            if self.policy_robomemarena_root is not None:
-                from openpi.training.robomemarena_demo import RoboMemArenaDemoDataset  # noqa: PLC0415
+            from lerobot.common.datasets import lerobot_dataset as lerobot_dataset_mod  # noqa: PLC0415
 
-                if not self.policy_demo_specs:
-                    raise ValueError("RoboMemArena requires a locked demonstration protocol")
-                demo_dataset = RoboMemArenaDemoDataset(
-                    self.policy_robomemarena_root, self.sample_frames, self.sample_actions
-                )
+            from openpi.training.custom_dataset import CustomLeRobotDataset  # noqa: PLC0415
+
+            # Construct the demo source as a bare CustomLeRobotDataset (no
+            # PromptFromLeRobotTask wrapper — the live env supplies the prompt directly).
+            # load_incontext_demonstration is defined on CustomLeRobotDataset itself, so
+            # the new transform needs the bare instance, not a TransformedDataset wrapper.
+            root = self.policy_lerobot_home / base_config.repo_id if self.policy_lerobot_home else None
+            dataset_meta = lerobot_dataset_mod.LeRobotDatasetMetadata(
+                base_config.repo_id, root=root, local_files_only=base_config.local_files_only
+            )
+            demo_dataset = CustomLeRobotDataset(
+                base_config.repo_id,
+                root=root,
+                episodes=None,  # policy spans all episodes
+                delta_timestamps={
+                    key: [t / dataset_meta.fps for t in range(model_config.action_horizon)]
+                    for key in base_config.action_sequence_keys
+                },
+                local_files_only=base_config.local_files_only,
+                num_sample_frames=self.sample_frames,
+                num_sample_actions=self.sample_actions,
+                random_select=self.random_select,
+            )
+            if self.policy_demo_specs is not None:
                 demo_dataset.lock_policy_demonstrations(self.policy_demo_specs)
             else:
-                from lerobot.common.datasets import lerobot_dataset as lerobot_dataset_mod  # noqa: PLC0415
-
-                from openpi.training.custom_dataset import CustomLeRobotDataset  # noqa: PLC0415
-
-                # Construct the demo source as a bare CustomLeRobotDataset (no
-                # PromptFromLeRobotTask wrapper — the live env supplies the prompt directly).
-                # load_incontext_demonstration is defined on CustomLeRobotDataset itself, so
-                # the new transform needs the bare instance, not a TransformedDataset wrapper.
-                root = self.policy_lerobot_home / base_config.repo_id if self.policy_lerobot_home else None
-                dataset_meta = lerobot_dataset_mod.LeRobotDatasetMetadata(
-                    base_config.repo_id, root=root, local_files_only=base_config.local_files_only
-                )
-                demo_dataset = CustomLeRobotDataset(
-                    base_config.repo_id,
-                    root=root,
-                    episodes=None,  # policy spans all episodes
-                    delta_timestamps={
-                        key: [t / dataset_meta.fps for t in range(model_config.action_horizon)]
-                        for key in base_config.action_sequence_keys
-                    },
-                    local_files_only=base_config.local_files_only,
-                    num_sample_frames=self.sample_frames,
-                    num_sample_actions=self.sample_actions,
-                    random_select=self.random_select,
-                )
-                if self.policy_demo_specs is not None:
-                    demo_dataset.lock_policy_demonstrations(self.policy_demo_specs)
-                else:
-                    # 固定推理使用的 demonstration；每个任务只保留一个候选。
-                    forced_demos = {
-                        36: 1280,  # 下几轮改成1285， 1293，1307
-                    }
-                    for task_idx, episode_idx in forced_demos.items():
-                        if episode_idx not in demo_dataset.task_to_episode.get(task_idx, ()):
-                            raise ValueError(
-                                f"Episode {episode_idx} does not belong to task {task_idx}"
-                            )
-                        demo_dataset.task_to_episode[task_idx] = (episode_idx,)
+                # 固定推理使用的 demonstration；每个任务只保留一个候选。
+                forced_demos = {
+                    36: 1280,  # 下几轮改成1285， 1293，1307
+                }
+                for task_idx, episode_idx in forced_demos.items():
+                    if episode_idx not in demo_dataset.task_to_episode.get(task_idx, ()):
+                        raise ValueError(
+                            f"Episode {episode_idx} does not belong to task {task_idx}"
+                        )
+                    demo_dataset.task_to_episode[task_idx] = (episode_idx,)
 
             # Eval-only repack: lists only keys that the WebSocket client sends
             # (examples/libero/main_incontext.py). Listing keys absent from the live env

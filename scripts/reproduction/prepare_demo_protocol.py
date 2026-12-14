@@ -16,11 +16,9 @@ from openpi.training.demo_frame_sampling import demo_frame_count
 from openpi.training.demo_frame_sampling import demo_source
 from openpi.training.demo_frame_sampling import sampled_view_metadata
 from openpi.training.demo_frame_sampling import uniform_frame_indices
-from openpi.training.robomemarena_demo import CAMERA_KEYS
-from openpi.training.robomemarena_demo import open_robomemarena_trajectory
-from openpi.training.robomemarena_demo import trajectory_path
 
 LIBERO_REPO = "physical-intelligence/libero"
+CAMERA_KEYS = ("image", "wrist_image")
 GROUPS = ("A", "B", "C")
 
 
@@ -34,43 +32,31 @@ def load_demo_config(config: dict, *, required_groups: tuple[str, ...] = ()) -> 
     if not groups:
         raise ValueError("Specify at least one demonstration group (A, B, or C)")
 
-    common = {"demo_source": source, "demo_frame_count": frame_count}
-    if source == "libero":
-        home = Path(config["lerobot_home"]).expanduser().resolve()
-        common["lerobot_home"] = str(home)
-        meta = home / LIBERO_REPO / "meta"
-        tasks_by_id = {row["task_index"]: row["task"] for row in jsonl(meta / "tasks.jsonl")}
-        episodes_by_id = {row["episode_index"]: row["tasks"] for row in jsonl(meta / "episodes.jsonl")}
-    else:
-        root = Path(config["robomemarena_root"]).expanduser().resolve()
-        common["robomemarena_root"] = str(root)
+    home = Path(config["lerobot_home"]).expanduser().resolve()
+    common = {"demo_source": source, "demo_frame_count": frame_count, "lerobot_home": str(home)}
+    meta = home / LIBERO_REPO / "meta"
+    tasks_by_id = {row["task_index"]: row["task"] for row in jsonl(meta / "tasks.jsonl")}
+    episodes_by_id = {row["episode_index"]: row["tasks"] for row in jsonl(meta / "episodes.jsonl")}
 
     mapped_tasks = {}
     for task in tasks:
-        task_id = task["task_index"] if source == "libero" else task["task_id"]
+        task_id = task["task_index"]
         if type(task_id) is not int or task_id in mapped_tasks:
             raise ValueError(f"Invalid or duplicate task ID: {task_id}")
-        if source == "libero":
-            if task_id not in tasks_by_id:
-                raise ValueError(f"Unknown LIBERO task: {task_id}")
-            prompt = tasks_by_id[task_id]
-            if config.get("unseen_only", False) and prompt not in LIBERO_UNSEEN_TASKS:
-                raise ValueError(f"Task {task_id} is outside the unseen split")
+        if task_id not in tasks_by_id:
+            raise ValueError(f"Unknown LIBERO task: {task_id}")
+        prompt = tasks_by_id[task_id]
+        if config.get("unseen_only", False) and prompt not in LIBERO_UNSEEN_TASKS:
+            raise ValueError(f"Task {task_id} is outside the unseen split")
         identities = []
         for group in groups:
             episode = task.get(group)
-            if source == "libero":
-                if type(episode) is not int or prompt not in episodes_by_id.get(episode, ()):
-                    raise ValueError(f"Set a LeRobot episode ID for group {group} belonging to task {task_id}")
-                identities.append(episode)
-            else:
-                if not isinstance(episode, dict) or type(episode.get("demo_id")) is not int or episode["demo_id"] < 0:
-                    raise ValueError(f"Set seed and nonnegative demo_id for group {group}, task {task_id}")
-                trajectory_path(root, task_id, episode.get("seed"))
-                identities.append((episode["seed"], episode["demo_id"]))
+            if type(episode) is not int or prompt not in episodes_by_id.get(episode, ()):
+                raise ValueError(f"Set a LeRobot episode ID for group {group} belonging to task {task_id}")
+            identities.append(episode)
         if len(set(identities)) != len(groups):
             raise ValueError(f"Set distinct demonstrations for {'/'.join(groups)} for task {task_id}")
-        mapped_tasks[task_id] = {**task, "task": prompt} if source == "libero" else task
+        mapped_tasks[task_id] = {**task, "task": prompt}
     return {**common, "tasks": list(mapped_tasks.values()), "task_evaluation_order": list(mapped_tasks)}, groups
 
 
@@ -95,26 +81,11 @@ class LiberoTrajectory:
 
 
 @contextmanager
-def open_demo(common: dict, task_id: int, episode):
-    if demo_source(common) == "libero":
-        root = Path(common["lerobot_home"]) / LIBERO_REPO
-        info = read_json(root / "meta/info.json")
-        path = root / info["data_path"].format(episode_chunk=episode // info["chunks_size"], episode_index=episode)
-        yield LiberoTrajectory(path, task_id, episode), path, {"episode_id": episode}
-    else:
-        root = Path(common["robomemarena_root"])
-        seed, demo_id = episode["seed"], episode["demo_id"]
-        path = trajectory_path(root, task_id, seed)
-        with open_robomemarena_trajectory(path, demo_id) as trajectory:
-            yield (
-                trajectory,
-                path,
-                {
-                    "episode_id": seed,
-                    "demo_id": demo_id,
-                    "source_file": path.relative_to(root).as_posix(),
-                },
-            )
+def open_demo(common: dict, task_id: int, episode: int):
+    root = Path(common["lerobot_home"]) / LIBERO_REPO
+    info = read_json(root / "meta/info.json")
+    path = root / info["data_path"].format(episode_chunk=episode // info["chunks_size"], episode_index=episode)
+    yield LiberoTrajectory(path, task_id, episode), path, {"episode_id": episode}
 
 
 def uniform_sampling(length: int, count: int, mode: str) -> dict:
@@ -171,9 +142,8 @@ def prepare_protocols(common: dict, groups: tuple[str, ...], run_dir: Path, sele
     if run_dir.exists():
         raise FileExistsError(f"Run directory exists: {run_dir}")
     demos = {group: {} for group in groups}
-    id_key = "task_index" if demo_source(common) == "libero" else "task_id"
     for task in common["tasks"]:
-        task_id = task[id_key]
+        task_id = task["task_index"]
         for group in groups:
             episode = task[group]
             try:
