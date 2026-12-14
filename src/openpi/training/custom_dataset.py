@@ -17,6 +17,9 @@ from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
 
 import openpi.transforms as _transforms
 from openpi.training import lookup_tables
+from openpi.training.demo_frame_sampling import sampled_view_metadata
+from openpi.training.demo_frame_sampling import uniform_frame_indices
+from openpi.training.demo_frame_sampling import validate_locked_frames
 
 
 def _identity_hf_transform(items_dict):
@@ -177,16 +180,7 @@ class CustomLeRobotDataset(LeRobotDataset):
             episode_id = spec["episode_id"]
             if episode_id not in self.task_to_episode.get(task_id, ()):
                 raise ValueError(f"Episode {episode_id} does not belong to task {task_id}")
-            indices = spec["frame_indices"]
-            if (
-                len(indices) != self.num_sample_frames
-                or indices != sorted(set(indices))
-                or indices[0] < 0
-                or indices[-1] >= spec["total_frames"]
-                or set(spec["views"]) != set(self.demo_image_keys)
-                or any(view["frame_indices"] != indices for view in spec["views"].values())
-            ):
-                raise ValueError(f"Invalid locked image indices or views for task {task_id}")
+            validate_locked_frames(spec, self.num_sample_frames, self.demo_image_keys)
         for task_id, spec in specs.items():
             self.task_to_episode[task_id] = (spec["episode_id"],)
         self._locked_policy_demos = specs
@@ -337,7 +331,7 @@ class CustomLeRobotDataset(LeRobotDataset):
         # Frame positions for images. Pay PIL decode only on the kept frames.
         locked = self._locked_policy_demos.get(task_index)
         if locked is None:
-            frame_positions = np.linspace(0, num_frames - 1, num=self.num_sample_frames, dtype=int)
+            frame_positions = uniform_frame_indices(num_frames, self.num_sample_frames)
         else:
             if locked["episode_id"] != selected_ep_idx or locked["total_frames"] != num_frames:
                 raise ValueError(f"Loaded episode or frame count differs from the lock for task {task_index}")
@@ -382,14 +376,7 @@ class CustomLeRobotDataset(LeRobotDataset):
                 or {int(task) for task in sampled_frames["task_index"]} != {task_index}
             ):
                 raise ValueError(f"Loaded rows differ from the lock for task {task_index}")
-            views = {
-                name: {
-                    "frame_indices": actual_frames,
-                    "shape": list(pixels.shape),
-                    "sha256_rgb_uint8": hashlib.sha256(pixels.tobytes()).hexdigest(),
-                }
-                for name, pixels in data["dem_prompt_images"].items()
-            }
+            views = sampled_view_metadata(data["dem_prompt_images"], actual_frames)
             if views != locked["views"]:
                 raise ValueError(f"Loaded image bytes differ from the lock for task {task_index}")
             audit = {

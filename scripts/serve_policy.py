@@ -17,6 +17,8 @@ from openpi.policies import policy as _policy
 from openpi.policies import policy_config as _policy_config
 from openpi.serving import websocket_policy_server
 from openpi.training import config as _config
+from openpi.training.demo_frame_sampling import demo_frame_count
+from openpi.training.demo_frame_sampling import demo_source
 
 
 class EnvMode(enum.Enum):
@@ -126,9 +128,16 @@ def create_policy_from_checkpoint(
             raise ValueError("Locked demonstrations require the ContextFlow in-context loader")
         protocol = json.loads(checkpoint.demo_protocol.read_text())
         specs = {int(task_id): demo for task_id, demo in protocol["demonstrations"].items()}
-        train_config = dataclasses.replace(
-            train_config, data=dataclasses.replace(train_config.data, policy_demo_specs=specs)
+        source = demo_source(protocol)
+        count = demo_frame_count(protocol)
+        data = dataclasses.replace(
+            train_config.data,
+            sample_frames=count,
+            policy_demo_specs=specs,
+            policy_robomemarena_root=pathlib.Path(protocol["robomemarena_root"]) if source == "robomemarena" else None,
+            policy_lerobot_home=pathlib.Path(protocol["lerobot_home"]) if "lerobot_home" in protocol else None,
         )
+        train_config = dataclasses.replace(train_config, data=data)
         logging.info("Locked demonstration protocol: %s", checkpoint.demo_protocol.resolve())
 
     if use_incontext:
