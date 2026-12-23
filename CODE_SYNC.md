@@ -1,6 +1,6 @@
 # CPU / GPU code synchronization
 
-Repository: https://github.com/time-northern/ContextFlow-victr-sync (private)
+Repository: https://github.com/time-northern/ContextFlow
 
 Shared branch: `experiments/victr-retrieval`
 
@@ -18,31 +18,36 @@ also available on the shared Bitahub mount if `gh` is not installed locally.
 
 ```bash
 git clone --recurse-submodules --branch experiments/victr-retrieval \
-  https://github.com/time-northern/ContextFlow-victr-sync.git ContextFlow-victr
+  https://github.com/time-northern/ContextFlow.git ContextFlow-victr
 cd ContextFlow-victr
 ```
 
 If `ContextFlow-victr` already exists, preserve its local edits and reuse its
-worktree. The original CPU worktree uses the `sync` remote; new clones use
-`origin`. To connect an existing worktree that has no `sync` remote yet:
+worktree. Verify that `origin` points to the shared ContextFlow repository:
 
 ```bash
-git remote add sync https://github.com/time-northern/ContextFlow-victr-sync.git
-git fetch sync
+git remote -v
+```
+
+If using GitHub CLI with HTTPS, set the existing origin URL to:
+
+```bash
+git remote set-url origin https://github.com/time-northern/ContextFlow.git
 ```
 
 After reviewing the local changes and switching to `experiments/victr-retrieval`,
 configure the upstream and incorporate the latest shared changes:
 
 ```bash
-git branch --set-upstream-to=sync/experiments/victr-retrieval
+git fetch origin
+git branch --set-upstream-to=origin/experiments/victr-retrieval
 git pull --ff-only
 git submodule sync --recursive
 git submodule update --init --recursive
 ```
 
 If the branch is absent locally, create it with
-`git switch --track sync/experiments/victr-retrieval` before pulling.
+`git switch --track origin/experiments/victr-retrieval` before pulling.
 
 ## Synchronize changes in either direction
 
