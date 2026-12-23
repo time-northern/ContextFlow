@@ -163,7 +163,8 @@ def eval_libero(args: Args) -> None:
             pass
 
     client = _websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
-    victr_metric = client.get_server_metadata().get("victr_metric")
+    server_metadata = client.get_server_metadata()
+    victr_metric = server_metadata.get("victr_metric")
 
     # Start evaluation
     # Track per-task episode & success counts
@@ -327,6 +328,14 @@ def eval_libero(args: Args) -> None:
                     record.update(rollout_model_key=rollout_key, replan_model_keys=sample_keys)
                 if victr_metric:
                     record["victr_metric"] = victr_metric
+                    for key in (
+                        "victr_prompt_mode",
+                        "victr_chunk_frames",
+                        "victr_image_frames",
+                        "victr_state_action_compression",
+                    ):
+                        if key in server_metadata:
+                            record[key] = server_metadata[key]
                 if protocol["frame_sampling_mode"] == "middle_60_uniform":
                     record["video"] = str(pathlib.Path(args.video_out_path) / f"rollout_{task_segment}_ep{episode_idx:03d}_{suffix}.mp4")
                 with pathlib.Path(args.rollout_results_path).open("a") as journal:

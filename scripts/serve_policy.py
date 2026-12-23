@@ -53,6 +53,10 @@ class Checkpoint:
     # Optional bank built from demo_protocol by scripts/reproduction/victr_retrieval.py.
     victr_bank: pathlib.Path | None = None
     victr_metric: Literal["vision", "vision-value"] | None = None
+    # Both compact modes use four images and every recorded numeric step.
+    # Compact-compressed retains the trained numeric compressors; compact bypasses them.
+    # Legacy restores the original sampled/padded and compressed prompts.
+    victr_prompt_mode: Literal["compact-compressed", "compact", "legacy"] = "compact-compressed"
     victr_device: str = "cpu"
     victr_dino_snapshot: pathlib.Path | None = None
     victr_vfe_port: int | None = None
@@ -137,7 +141,7 @@ def create_policy_from_checkpoint(
             raise ValueError("Locked demonstrations require the ContextFlow in-context loader")
         protocol = json.loads(checkpoint.demo_protocol.read_text())
         specs = {int(task_id): demo for task_id, demo in protocol["demonstrations"].items()}
-        demo_source(protocol)
+        source = demo_source(protocol)
         count = demo_frame_count(protocol)
         data = dataclasses.replace(
             train_config.data,
@@ -164,17 +168,45 @@ def create_policy_from_checkpoint(
                 json.loads(checkpoint.victr_vfe_task_map.read_text()),
                 set(protocol["demonstrations"]),
             )
+        compact = checkpoint.victr_prompt_mode != "legacy"
+        if compact and not isinstance(train_config.model, _config.contextflow.ContextFlowConfig):
+            raise ValueError("Compact VICTR prompts require a ContextFlow model")
         encoder = victr.DinoEncoder(checkpoint.victr_device, checkpoint.victr_dino_snapshot)
         demo_retriever = victr.VictrRetriever(
             checkpoint.victr_bank,
             checkpoint.demo_protocol,
             encoder,
-            train_config.data.sample_actions,
+            None if compact else train_config.data.sample_actions,
+            image_count=victr.COMPACT_IMAGE_COUNT if compact else None,
             progress=progress,
             value_weight=checkpoint.victr_value_weight,
         )
+        if compact:
+            # Compress the short, unpadded numeric sequence with the checkpoint's
+            # learned queries unless the direct-projection ablation is selected.
+            prompt_config = {
+                "sample_frames": demo_retriever.frame_count,
+                "sample_actions": demo_retriever.manifest["chunk_frames"],
+            }
+            train_config = dataclasses.replace(
+                train_config,
+                model=dataclasses.replace(
+                    train_config.model,
+                    **prompt_config,
+                    compress_state_action_prompts=checkpoint.victr_prompt_mode == "compact-compressed",
+                ),
+                data=dataclasses.replace(train_config.data, **prompt_config),
+            )
         train_config = dataclasses.replace(
-            train_config, policy_metadata={**(train_config.policy_metadata or {}), "victr_metric": metric}
+            train_config,
+            policy_metadata={
+                **(train_config.policy_metadata or {}),
+                "victr_metric": metric,
+                "victr_prompt_mode": checkpoint.victr_prompt_mode,
+                "victr_chunk_frames": demo_retriever.manifest["chunk_frames"],
+                "victr_image_frames": demo_retriever.frame_count,
+                "victr_state_action_compression": getattr(train_config.model, "compress_state_action_prompts", None),
+            },
         )
     elif checkpoint.victr_metric is not None:
         raise ValueError("Setting a VICTR metric requires --policy.victr-bank")

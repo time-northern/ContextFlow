@@ -53,8 +53,8 @@ def chunk_starts(length: int, chunk_frames: int, stride: int) -> np.ndarray:
 def build(protocol: Path, output: Path, encode, *, chunk_frames: int, stride: int, batch_size: int) -> None:
     locked = json.loads(protocol.read_text())
     count = demo_frame_count(locked)
-    if chunk_frames < count or stride < 1 or batch_size < 1:
-        raise ValueError("Chunk length must cover the demo frame budget, and stride and batch size must be positive")
+    if chunk_frames < 1 or stride < 1 or batch_size < 1:
+        raise ValueError("Chunk length, stride and batch size must be positive")
     if output.exists():
         raise FileExistsError(output)
     if not locked["demonstrations"]:
@@ -137,7 +137,7 @@ def main() -> None:
     build_parser = subparsers.add_parser("build")
     build_parser.add_argument("protocol", type=Path)
     build_parser.add_argument("bank", type=Path)
-    build_parser.add_argument("--chunk-frames", type=int, default=30)
+    build_parser.add_argument("--chunk-frames", type=int, default=victr.DEFAULT_CHUNK_FRAMES)
     build_parser.add_argument("--stride", type=int, default=5)
     build_parser.add_argument("--batch-size", type=int, default=16)
     query = subparsers.add_parser("query")
@@ -145,6 +145,9 @@ def main() -> None:
     query.add_argument("bank", type=Path)
     query.add_argument("task", type=int)
     query.add_argument("rgb", type=Path, help="External view as a PNG or JPEG")
+    query.add_argument(
+        "--prompt-mode", choices=["compact-compressed", "compact", "legacy"], default="compact-compressed"
+    )
     rollout = subparsers.add_parser("lock-libero")
     rollout.add_argument("protocol", type=Path)
     rollout.add_argument("output", type=Path)
@@ -166,7 +169,14 @@ def main() -> None:
             batch_size=args.batch_size,
         )
     else:
-        retriever = victr.VictrRetriever(args.bank, args.protocol, encoder, 128)
+        compact = args.prompt_mode != "legacy"
+        retriever = victr.VictrRetriever(
+            args.bank,
+            args.protocol,
+            encoder,
+            None if compact else 128,
+            image_count=victr.COMPACT_IMAGE_COUNT if compact else None,
+        )
         with Image.open(args.rgb) as image:
             demo, audit = retriever.retrieve(
                 {"task_index": args.task, "observation/image": np.asarray(image.convert("RGB"))}

@@ -150,3 +150,40 @@ def test_victr_libero_bank_and_live_queries(tmp_path, dataset, frame_count):
     another_protocol = tmp_path / "locked/B/full_uniform/protocol.json"
     with pytest.raises(ValueError, match="was not built for this demonstration protocol"):
         VictrRetriever(bank, another_protocol, encode, 128)
+
+
+def test_compact_victr_preserves_every_numeric_step(tmp_path, dataset):
+    from victr_retrieval import build  # noqa: PLC0415
+
+    from openpi.policies.victr_retrieval import COMPACT_IMAGE_COUNT  # noqa: PLC0415
+    from openpi.policies.victr_retrieval import VictrRetriever  # noqa: PLC0415
+
+    # The original full-demo protocol can retain its 16-frame budget even
+    # though retrieved windows use four frames and ten numeric steps.
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({**dataset, "demo_frame_count": 16}))
+    prepare(config, tmp_path / "locked")
+    protocol = tmp_path / "locked/A/full_uniform/protocol.json"
+    bank = tmp_path / "bank"
+
+    def encode(images):
+        keys = np.zeros((len(images), 768), dtype=np.float32)
+        keys[:, 0] = images[:, 0, 0, 0]
+        return keys
+
+    build(protocol, bank, encode, chunk_frames=10, stride=5, batch_size=2)
+    retriever = VictrRetriever(bank, protocol, encode, image_count=COMPACT_IMAGE_COUNT)
+    demo, audit = retriever.retrieve(
+        {"observation/image": np.full((4, 5, 3), 30, dtype=np.uint8), "task_index": TASK}
+    )
+    assert audit["start"] == 30
+    assert audit["end_exclusive"] == 40
+    assert audit["frame_indices"] == [30, 33, 36, 39]
+    assert audit["numeric_frame_count"] == 10
+    assert audit["numeric_padding_count"] == 0
+    np.testing.assert_array_equal(demo["dem_prompt_states"], np.arange(30, 40)[:, None] + np.arange(8))
+    np.testing.assert_array_equal(demo["dem_prompt_actions"], 100 + np.arange(30, 40)[:, None] + np.arange(7))
+    np.testing.assert_array_equal(demo["dem_prompt_images"]["image"][:, 0, 0, 0], audit["frame_indices"])
+    np.testing.assert_array_equal(
+        demo["dem_prompt_images"]["wrist_image"][:, 0, 0, 0], np.asarray(audit["frame_indices"]) + 80
+    )

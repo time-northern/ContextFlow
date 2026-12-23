@@ -24,12 +24,15 @@ USAGE:
     uv run pytest src/openpi/models/contextflow_test.py::TestPerceiverCompressor::test_compression_shape
 """
 
+from types import SimpleNamespace
+
 import flax.nnx as nnx
 import jax
 import jax.numpy as jnp
 import pytest
 
 from openpi.models import contextflow as _contextflow
+from openpi.models import model as _model
 from openpi.shared import nnx_utils
 
 
@@ -697,3 +700,71 @@ class TestCompressionIntegration:
         # Should produce valid results - v12/v18 return per-timestep losses
         assert loss.shape == (batch_size, default_config.action_horizon)
         assert jnp.all(jnp.isfinite(loss))
+
+
+
+def test_uncompressed_numeric_prompts_keep_token_masks():
+    """Each uncompressed step retains its own validity mask."""
+    model = SimpleNamespace(
+        use_image_prompts=False,
+        use_text_prompts=False,
+        use_action_state_prompts=True,
+        demo_state_proj=lambda states: states,
+        demo_action_proj=lambda actions: actions,
+    )
+    states = jnp.arange(320, dtype=jnp.float32).reshape(1, 10, 32)
+    actions = states + 320
+    state_mask = jnp.array([[True, True, True, True, False, True, True, True, True, True]])
+    action_mask = jnp.array([[True, True, True, True, True, True, True, True, True, False]])
+    observation = _model.ObservationIncontext(
+        images={},
+        image_masks={},
+        state=jnp.zeros((1, 32), dtype=jnp.float32),
+        incontext_states=states,
+        incontext_state_masks=state_mask,
+        incontext_actions=actions,
+        incontext_action_masks=action_mask,
+    )
+
+    tokens, mask, ar_mask = _contextflow.ContextFlow.embed_midfix(model, observation)
+    assert tokens.shape == (1, 20, 32)
+    assert jnp.array_equal(tokens, jnp.concatenate([states, actions], axis=1))
+    assert jnp.array_equal(mask, jnp.concatenate([state_mask, action_mask], axis=1))
+    assert ar_mask.shape == (20,)
+    assert not jnp.any(ar_mask)
+
+
+def test_short_numeric_prompts_with_learned_compressors():
+    """A trained compressor interface accepts ten real steps and emits 32 queries."""
+    rngs = nnx.Rngs(jax.random.key(0))
+    model = SimpleNamespace(
+        use_image_prompts=False,
+        use_text_prompts=False,
+        use_action_state_prompts=True,
+        demo_state_proj=lambda states: states,
+        demo_action_proj=lambda actions: actions,
+        state_compressor=_contextflow.PerceiverCompressor(32, 32, 4, 2, rngs),
+        action_compressor=_contextflow.PerceiverCompressor(32, 32, 4, 2, rngs),
+        num_state_queries=32,
+        num_action_queries=32,
+    )
+    states = jnp.arange(320, dtype=jnp.float32).reshape(1, 10, 32) / 320
+    actions = -states
+    mask = jnp.ones((1, 10), dtype=bool)
+    observation = _model.ObservationIncontext(
+        images={},
+        image_masks={},
+        state=jnp.zeros((1, 32), dtype=jnp.float32),
+        incontext_states=states,
+        incontext_state_masks=mask,
+        incontext_actions=actions,
+        incontext_action_masks=mask,
+    )
+
+    tokens, output_mask, ar_mask = _contextflow.ContextFlow.embed_midfix(model, observation)
+    assert tokens.shape == (1, 64, 32)
+    assert jnp.all(jnp.isfinite(tokens))
+    assert output_mask.shape == (1, 64)
+    assert jnp.all(output_mask)
+    assert ar_mask.shape == (64,)
+    assert not jnp.any(ar_mask)

@@ -24,6 +24,8 @@ DINO_REVISION = "f9e44c814b77203eaa57a6bdbbd535f21ede1415"
 DINO_WEIGHTS_SHA256 = "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841"
 UPSTREAM_REVISION = "c3ffe2771ba2969a4dd6f7950a99990d497d0ce6"
 VIEWS = ("image", "wrist_image")
+COMPACT_IMAGE_COUNT = 4
+DEFAULT_CHUNK_FRAMES = 10  # LIBERO demonstrations are recorded at 10 Hz.
 logger = logging.getLogger(__name__)
 
 
@@ -134,7 +136,15 @@ class LiberoProgressClient:
 
 class VictrRetriever:
     def __init__(
-        self, bank: Path, protocol: Path, encode, action_count: int, *, progress=None, value_weight: float = 1.0
+        self,
+        bank: Path,
+        protocol: Path,
+        encode,
+        action_count: int | None = None,
+        *,
+        image_count: int | None = None,
+        progress=None,
+        value_weight: float = 1.0,
     ):
         self.bank = bank
         self.manifest = json.loads((bank / "manifest.json").read_text())
@@ -144,7 +154,12 @@ class VictrRetriever:
             raise ValueError("The bank uses a different DINOv2 encoder")
         locked = json.loads(protocol.read_text())
         demo_source(locked)
-        self.frame_count = demo_frame_count(locked)
+        locked_frame_count = demo_frame_count(locked)
+        self.frame_count = locked_frame_count if image_count is None else image_count
+        if type(self.frame_count) is not int or self.frame_count < 1:
+            raise ValueError("The retrieval image count must be a positive integer")
+        if action_count is not None and (type(action_count) is not int or action_count < 1):
+            raise ValueError("The fixed numeric count must be a positive integer")
         self.encode = encode
         self.action_count = action_count
         self.progress = progress
@@ -174,10 +189,16 @@ class VictrRetriever:
         choice = int(scores.argmin())
         start = int(bank["starts"][choice])
         end = start + episode["chunk_frames"]
-        image_indices = np.linspace(start, end - 1, self.frame_count, dtype=int)
-        count = min(self.action_count, end - start)
-        numeric_indices = np.linspace(start, end - 1, count, dtype=int)
-        numeric_indices = np.pad(numeric_indices, (0, self.action_count - count), mode="edge")
+        image_count = min(self.frame_count, end - start)
+        image_indices = np.linspace(start, end - 1, image_count, dtype=int)
+        if self.action_count is None:
+            numeric_indices = np.arange(start, end)
+            padding_count = 0
+        else:
+            count = min(self.action_count, end - start)
+            numeric_indices = np.linspace(start, end - 1, count, dtype=int)
+            padding_count = self.action_count - count
+            numeric_indices = np.pad(numeric_indices, (0, padding_count), mode="edge")
         demo = {
             "dem_prompt_images": {view: bank[view][image_indices] for view in VIEWS},
             "dem_prompt_states": bank["states"][numeric_indices],
@@ -190,6 +211,8 @@ class VictrRetriever:
             "start": start,
             "end_exclusive": end,
             "frame_indices": image_indices.tolist(),
+            "numeric_frame_count": len(numeric_indices),
+            "numeric_padding_count": padding_count,
             "pool_size": len(scores),
             "score": float(scores[choice]),
             "query_progress": progress,

@@ -513,13 +513,11 @@ class ContextFlow(_model.BaseModel):
             if hasattr(self, 'state_compressor'):
                 dem_state_tokens = self.state_compressor(dem_state_tokens, mask=incontext_state_masks_input)
                 num_state_tokens = self.num_state_queries
+                has_valid_states = jnp.any(incontext_state_masks_input, axis=1)
+                state_output_mask = einops.repeat(has_valid_states, "b -> b q", q=num_state_tokens)
             else:
-                # No compression, use all tokens
                 num_state_tokens = dem_state_tokens.shape[1]
-
-            # Output mask: valid if ANY input state was valid
-            has_valid_states = jnp.any(incontext_state_masks_input, axis=1)  # (B,)
-            state_output_mask = einops.repeat(has_valid_states, "b -> b q", q=num_state_tokens)
+                state_output_mask = incontext_state_masks_input
 
             tokens.append(dem_state_tokens)
             input_mask.append(state_output_mask)
@@ -539,13 +537,11 @@ class ContextFlow(_model.BaseModel):
             if hasattr(self, 'action_compressor'):
                 dem_action_tokens = self.action_compressor(dem_action_tokens, mask=incontext_action_masks_input)
                 num_action_tokens = self.num_action_queries
+                has_valid_actions = jnp.any(incontext_action_masks_input, axis=1)
+                action_output_mask = einops.repeat(has_valid_actions, "b -> b q", q=num_action_tokens)
             else:
-                # No compression, use all tokens
                 num_action_tokens = dem_action_tokens.shape[1]
-
-            # Output mask: valid if ANY input action was valid
-            has_valid_actions = jnp.any(incontext_action_masks_input, axis=1)  # (B,)
-            action_output_mask = einops.repeat(has_valid_actions, "b -> b q", q=num_action_tokens)
+                action_output_mask = incontext_action_masks_input
 
             tokens.append(dem_action_tokens)
             input_mask.append(action_output_mask)

@@ -38,8 +38,20 @@ by a `full_uniform` protocol. It indexes overlapping windows within that episode
 and retrieves one window per action replan. The external view at the start of
 each window is its DINOv2 ViT-B/14 CLS key. The selected window supplies the
 original aligned camera views, states and actions through ContextFlow's existing
-input transforms. A short state/action window is padded to the checkpoint's
-input length with its final pair.
+input transforms. Compact retrieval uses 10 consecutive steps (1 second at the
+LIBERO dataset's 10 Hz rate) and four uniformly sampled RGB frames per camera.
+The default `--policy.victr-prompt-mode compact-compressed` feeds the 10 real
+state/action steps to their trained Perceiver compressors, yielding 32 latent
+tokens per numeric modality with zero temporal padding. The image compressor
+also retains its 32 learned queries per view.
+
+For the direct-projection ablation, use the same 10-step bank with
+`--policy.victr-prompt-mode compact` to emit 10 state and 10 action tokens.
+For the earlier 30-step, 128-position padded and compressed experiment, use
+its original bank and `--policy.victr-prompt-mode legacy`. The locked full-demo
+protocol supplies the source identity and baseline image budget in all modes.
+The reduced input sequence length requires rollout evaluation even when
+the original trained compressors are used.
 
 Use the [ContextFlow policy and simulator environments](../../examples/libero/LIBERO_README.md).
 Use absolute data paths in the demonstration config when moving between worktrees.
@@ -55,7 +67,7 @@ PYTHONPATH=src .venv/bin/python scripts/reproduction/prepare_demo_protocol.py \
   /path/to/libero-demo-config.json "$RUN/locked"
 export DEMO_PROTOCOL="$RUN/locked/A/full_uniform/protocol.json"
 PYTHONPATH=src .venv/bin/python scripts/reproduction/victr_retrieval.py --device cuda \
-  build "$DEMO_PROTOCOL" "$RUN/bank" --chunk-frames 30 --stride 5
+  build "$DEMO_PROTOCOL" "$RUN/bank" --chunk-frames 10 --stride 5
 PYTHONPATH=src .venv/bin/python scripts/reproduction/victr_retrieval.py \
   lock-libero "$DEMO_PROTOCOL" "$RUN/rollout.json" --trials 1 --seed 7 --model-seed 7
 ```
@@ -117,3 +129,60 @@ The matching LIBERO client supplies the two original query views and seven
 joint plus two gripper positions. Candidate progress is `start / (T - 1)`.
 The server sums separately standardized visual and progress distances, with
 equal weights by default. [Official VICTR code](https://github.com/ai4ce/VICTR/tree/42b658852bd159d6c933f81a768e0692db8db035)
+
+### Local IC-VFE setup for ContextFlow tasks 25, 28 and 35
+
+On this host, source `scripts/reproduction/vfe_env.sh` to select the separate
+VFE Python environment, pinned LIBERO-100 checkpoint, Hugging Face cache and
+raw reference data under the persistent ContextFlow storage.
+
+The three Object/Spatial tasks are outside the official LIBERO-100 task
+manifest. The local runtime uses task IDs 125, 128 and 135, respectively, and
+raw HDF5 reference demonstrations with the exact ContextFlow task instructions.
+The preparation script checks the locked LeRobot episode actions against the
+HDF5 demos and uses a matching reference when available. Otherwise it uses the
+shortest raw demo of that same task. Reference selection and the source
+checksums are recorded in `$VFE_WORK/runtime/reference-audit.json`.
+This local reference set defines the ContextFlow inference protocol using
+the checkpoint released with Table III.
+
+To prepare the runtime data from the existing locked protocols (one-time):
+
+```bash
+cd /root/ContextFlow-victr
+source scripts/reproduction/vfe_env.sh
+RUN=logs/reproduction/victr_vision_followup_20261220
+"$VFE_PYTHON" scripts/reproduction/prepare_victr_vfe.py \
+  --protocol "$RUN/task-25/locked/A/full_uniform/protocol.json" \
+  --protocol "$RUN/task-28/locked/A/full_uniform/protocol.json" \
+  --protocol "$RUN/task-35/locked/A/full_uniform/protocol.json" \
+  --raw-root "$VFE_WORK/datasets" --output "$VFE_WORK/runtime"
+```
+
+Start the local service after all Gemma weights are cached, in a GPU allocation:
+
+```bash
+cd /root/ContextFlow-victr
+bash scripts/reproduction/serve_victr_vfe.sh --device cuda
+```
+
+Source `scripts/reproduction/vfe_env.sh` in the policy-server terminal and add
+these options to the previously used checkpoint arguments. Use the bank for
+the matching task under `$VFE_BANK_ROOT/task-25`, `task-28` or `task-35`.
+The environment now points to the prepared 10-step banks. Task 36 also has a
+10-step vision-only bank under `$VFE_BANK_ROOT/task-36`. The earlier 30-step
+banks remain available under `$VFE_WORK/retrieval-banks`.
+
+```bash
+--policy.victr-bank "$VFE_BANK_ROOT/task-25" \
+--policy.victr-prompt-mode compact-compressed \
+--policy.victr-metric vision-value \
+--policy.victr-dino-snapshot "$VFE_DINO_SNAPSHOT" \
+--policy.victr-vfe-port 8765 \
+--policy.victr-vfe-task-map "$VFE_TASK_MAP"
+```
+
+The local service loads the official LIBERO IC-VFE checkpoint and uses the
+official 104-slot, two-camera, 9-dimensional proprioception runtime. It caches
+reference tokens on demand. The policy-server and VFE processes use separate
+Python environments.
